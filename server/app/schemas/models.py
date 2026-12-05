@@ -80,6 +80,7 @@ class ContestResult(CamelModel):
     """One contest in a user's history."""
 
     event: str
+    contest_id: Optional[str] = None
     date: Optional[datetime] = None
     place: int = 0
     rating_change: Optional[int] = None
@@ -237,3 +238,91 @@ class DispatchAlertsResponse(CamelModel):
     sent_count: int
     suppressed_count: int
     decisions: List[DispatchDecision] = Field(default_factory=list)
+
+
+class ProblemCandidate(CamelModel):
+    platform_id: PlatformId
+    problem_id: str
+    name: str
+    rating: Optional[int] = None
+    tags: List[str] = Field(default_factory=list)
+    url: str
+
+
+class RecommendedProblem(CamelModel):
+    problem_id: str
+    name: str
+    rating: Optional[int] = None
+    tags: List[str] = Field(default_factory=list)
+    url: str
+    reason: str = ""
+
+
+class ProblemAttemptBreakdown(CamelModel):
+    problem_id: str
+    index: str
+    name: str
+    rating: Optional[int] = None
+    tags: List[str] = Field(default_factory=list)
+    url: str
+    solved: bool = False
+    attempts: int = 0
+    wrong_submissions: int = 0
+    verdicts: List[str] = Field(default_factory=list)
+    time_to_ac_minutes: Optional[float] = None
+    penalty_minutes_lost: int = 0
+
+
+class TopicBandStat(CamelModel):
+    tag: str
+    rating_band: str
+    attempted: int
+    solved: int
+    wrong_attempts: int
+    accuracy_pct: float
+
+
+class ContestAutopsyMetrics(CamelModel):
+    platform_id: PlatformId
+    handle: str
+    contest_id: str
+    contest_name: str
+    user_rating: int = 0
+    solved_count: int = 0
+    total_problems: int = 0
+    time_to_first_ac_minutes: Optional[float] = None
+    total_penalty_minutes_lost: int = 0
+    next_unsolved_upsolve_target: Optional[ProblemCandidate] = None
+    weakest_tags: List[str] = Field(default_factory=list)
+    topic_accuracy_matrix: List[TopicBandStat] = Field(default_factory=list)
+    problem_breakdown: List[ProblemAttemptBreakdown] = Field(default_factory=list)
+
+
+class CoachContestReviewRequest(CamelModel):
+    platform_id: PlatformId
+    handle: str = Field(min_length=1, max_length=64)
+    contest_id: str = Field(min_length=1, max_length=64)
+    force_regenerate: bool = False
+
+
+class ContestCoachReport(CamelModel):
+    platform_id: PlatformId
+    handle: str
+    contest_id: str
+    headline: str
+    rank_cost_analysis: str
+    immediate_upsolve: Optional[RecommendedProblem] = None
+    seven_day_micro_plan: List[str] = Field(default_factory=list)
+    recommended_problems: List[RecommendedProblem] = Field(default_factory=list)
+    metrics: ContestAutopsyMetrics
+    provider: Literal["gemini", "groq", "deterministic"] = "deterministic"
+    cached: bool = False
+    created_at: datetime = Field(default_factory=_utcnow)
+
+
+class CatalogSyncResponse(CamelModel):
+    synced_at: datetime
+    codeforces_count: int = 0
+    atcoder_count: int = 0
+    total_upserted: int = 0
+    warnings: List[str] = Field(default_factory=list)
