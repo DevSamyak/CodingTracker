@@ -106,13 +106,19 @@ def build_anonymized_prompt(
         "verified_candidates": [c.model_dump(mode="json") for c in autopsy.candidates],
     }
     prompt = (
-        "Analyze this competitive programming contest performance and create an actionable recovery plan.\n"
+        "You are a sharp, supportive ICPC/Grandmaster mentor reviewing a student's contest 1-on-1.\n"
+        "Speak in warm, concise, plain English—answer 'What actually happened, and what should I do next?'\n"
+        "Be specific and encouraging (e.g. '3 wrong attempts on Problem B cost you 38 minutes'), and avoid robotic or clinical words like 'autopsy', 'matrix', or 'bleed'.\n"
         "RULES:\n"
         "1. Reference ONLY problem_id and url values that appear verbatim in verified_candidates "
         "or next_unsolved_upsolve_target.\n"
         "2. Never invent any external URL.\n"
-        "3. Provide a sharp headline, concise rank_cost_analysis, immediate_upsolve, 7 bullet items in "
-        "seven_day_micro_plan, and 3-5 items in recommended_problems.\n\n"
+        "3. Provide:\n"
+        "   - headline: one punchy, human takeaway line summarizing what swung their contest.\n"
+        "   - rank_cost_analysis: 2 encouraging, specific sentences explaining where time or rank slipped and the single highest-leverage fix.\n"
+        "   - immediate_upsolve: the #1 next problem to solve.\n"
+        "   - seven_day_micro_plan: 7 items formatted as 'Day X: <Short Action Title> — <One crisp, motivating sentence>'.\n"
+        "   - recommended_problems: 3-5 verified problems with a clear 1-line reason for each.\n\n"
         f"DATA:\n{json.dumps(payload)}"
     )
     if validation_feedback:
@@ -218,37 +224,91 @@ def sanitize_llm_draft(draft: _LLMCoachDraft, autopsy: AutopsyResult) -> _LLMCoa
     )
 
 
+def _format_tag_name(tag: str) -> str:
+    special = {
+        "dp": "Dynamic Programming",
+        "dfs and similar": "DFS & Graph Traversal",
+        "dsu": "Disjoint Set Union",
+        "fft": "FFT",
+        "bitmasks": "Bitmasks",
+        "binary search": "Binary Search",
+        "two pointers": "Two Pointers",
+        "data structures": "Data Structures",
+        "number theory": "Number Theory",
+    }
+    low = tag.strip().lower()
+    if low in special:
+        return special[low]
+    return low.replace("_", " ").title() if low else "Problem Solving"
+
+
+def _top_wrong_problem(m: ContestAutopsyMetrics):
+    penalized = [p for p in m.problem_breakdown if p.wrong_submissions > 0]
+    if not penalized:
+        return None
+    return max(penalized, key=lambda p: (p.penalty_minutes_lost, p.wrong_submissions))
+
+
 def _deterministic_headline(m: ContestAutopsyMetrics) -> str:
-    if m.total_penalty_minutes_lost >= 40:
-        return f"Penalty bleed cost {m.total_penalty_minutes_lost}m despite {m.solved_count} solves"
+    worst = _top_wrong_problem(m)
+    if worst is not None and worst.wrong_submissions >= 2:
+        label = worst.index or worst.problem_id
+        tries = worst.wrong_submissions
+        word = "attempt" if tries == 1 else "attempts"
+        return (
+            f"{tries} wrong {word} on Problem {label} cost you {worst.penalty_minutes_lost} minutes"
+        )
     if m.solved_count == 0:
         next_id = m.next_unsolved_upsolve_target.problem_id if m.next_unsolved_upsolve_target else "A"
-        return f"Zero solves logged — focus on opening Problem {next_id} cleanup"
-    return f"{m.solved_count}/{max(m.solved_count, m.total_problems)} solved · {m.total_penalty_minutes_lost}m penalty lost"
-
-
-def _deterministic_rank_cost(m: ContestAutopsyMetrics) -> str:
-    first_ac = f"{m.time_to_first_ac_minutes:.1f}m" if m.time_to_first_ac_minutes is not None else "N/A"
-    weak = ", ".join(m.weakest_tags[:3]) if m.weakest_tags else "core implementation"
+        return f"Tough round — locking down Problem {next_id} first will unlock momentum"
+    if m.total_penalty_minutes_lost == 0:
+        return f"Clean execution: {m.solved_count} solved with zero wasted submissions"
     return (
-        f"Time to first AC was {first_ac}, with {m.total_penalty_minutes_lost} penalty minutes lost "
-        f"to non-AC submissions. Primary weakness signals appeared in {weak}."
+        f"Solved {m.solved_count} of {max(m.solved_count, m.total_problems)} — "
+        f"trimming {m.total_penalty_minutes_lost}m of wrong tries puts your next rank jump in reach"
     )
 
 
+def _deterministic_rank_cost(m: ContestAutopsyMetrics) -> str:
+    worst = _top_wrong_problem(m)
+    parts: List[str] = []
+    if m.time_to_first_ac_minutes is not None:
+        parts.append(f"You got on the board in {m.time_to_first_ac_minutes:.1f} minutes.")
+    if worst is not None and worst.penalty_minutes_lost > 0:
+        label = worst.index or worst.problem_id
+        tries = worst.wrong_submissions
+        word = "attempt" if tries == 1 else "attempts"
+        parts.append(
+            f"{tries} wrong {word} on Problem {label} cost {worst.penalty_minutes_lost} minutes of rank momentum."
+        )
+    elif m.total_penalty_minutes_lost > 0:
+        parts.append(
+            f"Wrong submissions added {m.total_penalty_minutes_lost} extra minutes to your clock."
+        )
+    else:
+        parts.append("Your submission discipline was solid with zero wrong-answer penalty.")
+
+    if m.weakest_tags:
+        focus = _format_tag_name(m.weakest_tags[0])
+        parts.append(
+            f"{focus} is the clearest lever to push your rating higher right now."
+        )
+    return " ".join(parts)
+
+
 def _build_deterministic_plan(m: ContestAutopsyMetrics) -> List[str]:
-    weak = m.weakest_tags[0] if m.weakest_tags else "implementation"
-    next_id = m.next_unsolved_upsolve_target.problem_id if m.next_unsolved_upsolve_target else "next contest task"
+    weak = _format_tag_name(m.weakest_tags[0]) if m.weakest_tags else "Implementation"
+    next_id = m.next_unsolved_upsolve_target.problem_id if m.next_unsolved_upsolve_target else "your next unsolved task"
     lo = max(800, m.user_rating or 1200)
     hi = lo + 200
     return [
-        f"Day 1: Upsolve {next_id} without reading editorial for 35 minutes.",
-        f"Day 2: Solve 2 {weak} problems rated {lo}–{hi} with edge-case stress checks.",
-        "Day 3: Review every wrong submission verdict and write a pre-submit checklist.",
-        f"Day 4: Timed 45m sprint on 2 unseen problems in {lo}–{hi}.",
-        f"Day 5: Drill {weak} patterns focusing on first-attempt AC discipline.",
-        "Day 6: Run a 90m virtual mini-mashup and enforce zero WA on first two tasks.",
-        "Day 7: Light review of saved editorial tricks + rest before next rated round.",
+        f"Day 1: Revisit {next_id} — Spend 35 focused minutes solving {next_id} on your own before checking any hints.",
+        f"Day 2: {weak} Warmup — Solve 2 {weak} problems rated {lo}–{hi} and trace every boundary case by hand.",
+        "Day 3: Pre-Submit Checklist — Review each wrong verdict from this round and write a 3-point sanity check you run before hitting submit.",
+        f"Day 4: Timed Mini-Sprint — Tackle 2 unseen {lo}–{hi} problems in a strict 45-minute window to sharpen early speed.",
+        f"Day 5: {weak} Pattern Reps — Solve 2 {weak} tasks prioritizing clean first-attempt ACs over rushing.",
+        "Day 6: Virtual Warm-Up — Run a 90-minute mini-mashup and aim for zero wrong answers on the first two problems.",
+        "Day 7: Light Recap & Rest — Skim your week's takeaways, lock in 1 favorite trick, and reset fresh for your next round.",
     ]
 
 
