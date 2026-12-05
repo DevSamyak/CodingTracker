@@ -13,6 +13,7 @@ import '../../core/widgets/k_widgets.dart';
 import '../../core/widgets/scale_pressable.dart';
 import '../../data/models/platform.dart';
 import '../../data/models/unified_profile.dart';
+import '../notifications/fcm_bridge.dart';
 import '../profile/profiles_provider.dart';
 import '../shared/toast_provider.dart';
 import 'settings_provider.dart';
@@ -125,6 +126,7 @@ class SettingsScreen extends ConsumerWidget {
                     elevated: true,
                     padding: const EdgeInsets.all(16),
                     child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         _SettingRow(
                           icon: Icons.notifications_none_rounded,
@@ -138,6 +140,184 @@ class SettingsScreen extends ConsumerWidget {
                                 .toggleNotifications(v);
                           },
                         ),
+                        const _FadedDivider(),
+                        Text(
+                          'Platform Alert Channels',
+                          style: AppText.ui(
+                            size: 13,
+                            weight: FontWeight.w800,
+                            color: pal.onSurface,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final p in topicAlertPlatforms)
+                              FilterChip(
+                                label: Text(
+                                  Platforms.of(p).name,
+                                  style: AppText.ui(
+                                    size: 12,
+                                    weight: FontWeight.w700,
+                                    color: settings.alertPlatforms.contains(p)
+                                        ? pal.primary
+                                        : pal.onSurfaceVariant,
+                                  ),
+                                ),
+                                selected: settings.notificationsEnabled &&
+                                    settings.alertPlatforms.contains(p),
+                                onSelected: settings.notificationsEnabled
+                                    ? (v) {
+                                        Haptics.light();
+                                        ref
+                                            .read(settingsProvider.notifier)
+                                            .toggleAlertPlatform(p, v);
+                                      }
+                                    : null,
+                              ),
+                          ],
+                        ),
+                        const _FadedDivider(),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              'Alert Tone',
+                              style: AppText.ui(
+                                size: 13,
+                                weight: FontWeight.w800,
+                                color: pal.onSurface,
+                              ),
+                            ),
+                            Row(
+                              children: [
+                                for (final tone in AlertTone.values) ...[
+                                  ChoiceChip(
+                                    label: Text(
+                                      tone == AlertTone.spicy
+                                          ? 'Spicy'
+                                          : 'Professional',
+                                      style: AppText.ui(
+                                        size: 12,
+                                        weight: FontWeight.w700,
+                                        color: settings.alertTone == tone
+                                            ? pal.primary
+                                            : pal.onSurfaceVariant,
+                                      ),
+                                    ),
+                                    selected: settings.alertTone == tone,
+                                    onSelected: (_) {
+                                      Haptics.light();
+                                      ref
+                                          .read(settingsProvider.notifier)
+                                          .setAlertTone(tone);
+                                    },
+                                  ),
+                                  if (tone == AlertTone.spicy)
+                                    const SizedBox(width: 6),
+                                ],
+                              ],
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: pal.subtleFill,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'PREVIEW · ${settings.alertTone.name.toUpperCase()}',
+                                style: AppText.ui(
+                                  size: 10,
+                                  weight: FontWeight.w900,
+                                  letterSpacing: 0.7,
+                                  color: pal.primary,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                settings.previewCopy.title,
+                                style: AppText.ui(
+                                  size: 13,
+                                  weight: FontWeight.w800,
+                                  color: pal.onSurface,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                settings.previewCopy.body,
+                                style: AppText.ui(
+                                  size: 12,
+                                  weight: FontWeight.w500,
+                                  color: pal.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const _FadedDivider(),
+                        _SettingRow(
+                          icon: Icons.bedtime_outlined,
+                          title: 'Quiet Hours',
+                          description: settings.quietHoursEnabled
+                              ? 'Silence personal alerts ${settings.quietStart} → ${settings.quietEnd}'
+                              : 'Mute non-critical alerts overnight',
+                          value: settings.quietHoursEnabled,
+                          onChanged: (v) {
+                            Haptics.light();
+                            ref
+                                .read(settingsProvider.notifier)
+                                .setQuietHours(enabled: v);
+                          },
+                        ),
+                        if (settings.quietHoursEnabled) ...[
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  icon: const Icon(Icons.schedule, size: 16),
+                                  label: Text('From ${settings.quietStart}'),
+                                  onPressed: () async {
+                                    final picked = await _pickQuietTime(
+                                        context, settings.quietStart);
+                                    if (picked != null) {
+                                      ref
+                                          .read(settingsProvider.notifier)
+                                          .setQuietHours(start: picked);
+                                    }
+                                  },
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  icon: const Icon(Icons.wb_sunny_outlined,
+                                      size: 16),
+                                  label: Text('Until ${settings.quietEnd}'),
+                                  onPressed: () async {
+                                    final picked = await _pickQuietTime(
+                                        context, settings.quietEnd);
+                                    if (picked != null) {
+                                      ref
+                                          .read(settingsProvider.notifier)
+                                          .setQuietHours(end: picked);
+                                    }
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                         const _FadedDivider(),
                         _SettingRow(
                           icon: Icons.sync,
@@ -637,4 +817,17 @@ class _AddProfileDialogState extends ConsumerState<_AddProfileDialog> {
       ),
     );
   }
+}
+
+Future<String?> _pickQuietTime(BuildContext context, String initialHhmm) async {
+  final parts = initialHhmm.split(':');
+  final initial = TimeOfDay(
+    hour: int.tryParse(parts.isNotEmpty ? parts[0] : '') ?? 23,
+    minute: int.tryParse(parts.length > 1 ? parts[1] : '') ?? 0,
+  );
+  final picked = await showTimePicker(context: context, initialTime: initial);
+  if (picked == null) return null;
+  final hh = picked.hour.toString().padLeft(2, '0');
+  final mm = picked.minute.toString().padLeft(2, '0');
+  return '$hh:$mm';
 }

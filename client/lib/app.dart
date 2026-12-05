@@ -7,6 +7,10 @@ import 'core/router/app_router.dart';
 import 'core/theme/app_theme.dart';
 import 'core/widgets/toast_overlay.dart';
 import 'features/contests/contests_provider.dart';
+import 'features/home/streak_provider.dart';
+import 'features/notifications/fcm_bridge.dart';
+import 'features/profile/profiles_provider.dart';
+import 'features/rivals/rivals_provider.dart';
 import 'features/settings/settings_provider.dart';
 import 'features/settings/theme_provider.dart';
 
@@ -68,6 +72,37 @@ class _ResumeSyncState extends ConsumerState<_ResumeSync>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    Future.microtask(_initPush);
+  }
+
+  Future<void> _initPush() async {
+    try {
+      final settings = ref.read(settingsProvider);
+      final profiles = ref.read(profilesProvider).profiles;
+      final rivals = ref.read(rivalsProvider).rivals;
+      final streak = ref.read(streakProvider);
+      await ref.read(fcmBridgeProvider).start(
+            onNavigate: (route) => ref.read(routerProvider).go(route),
+            initialPlatforms: settings.alertPlatforms,
+            notificationsEnabled: settings.notificationsEnabled,
+            tone: settings.alertTone.name,
+            quietStart: settings.quietHoursEnabled ? settings.quietStart : null,
+            quietEnd: settings.quietHoursEnabled ? settings.quietEnd : null,
+            handles: [
+              for (final p in profiles)
+                (platform: p.platformId, handle: p.username),
+            ],
+            rivals: [
+              for (final r in rivals)
+                (
+                  platform: r.platformId,
+                  handle: r.username,
+                  lastRating: r.rating > 0 ? r.rating : null,
+                ),
+            ],
+            streakActiveToday: streak.todaySolved > 0,
+          );
+    } catch (_) {}
   }
 
   @override

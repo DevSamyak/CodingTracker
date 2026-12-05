@@ -16,6 +16,7 @@ import '../../data/models/contest.dart';
 import '../contests/contest_card.dart';
 import '../contests/contests_provider.dart';
 import '../profile/profiles_provider.dart';
+import 'home_widget_sync.dart';
 import 'potd_provider.dart';
 import 'streak_provider.dart';
 import 'widgets/cumulative_stats.dart';
@@ -48,6 +49,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     // Cached profiles never trigger the listener below, so sync the streak once here.
     final cached = ref.read(profilesProvider).profiles;
     if (cached.isNotEmpty) ref.read(streakProvider.notifier).sync(cached);
+    await _syncHomeWidget();
+  }
+
+  Future<void> _syncHomeWidget() async {
+    try {
+      await ref.read(homeWidgetSyncProvider).push(
+            contests: ref.read(contestsProvider).contests,
+            streak: ref.read(streakProvider),
+          );
+    } catch (_) {}
   }
 
   Future<void> _handleSync() async {
@@ -68,6 +79,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     // Keep the streak in step with the connected profiles.
     ref.listen(profilesProvider.select((s) => s.profiles), (prev, next) {
       if (next.isNotEmpty) ref.read(streakProvider.notifier).sync(next);
+    });
+    ref.listen(contestsProvider.select((s) => s.contests), (_, __) {
+      _syncHomeWidget();
+    });
+    ref.listen(streakProvider, (_, __) {
+      _syncHomeWidget();
     });
 
     final profilesState = ref.watch(profilesProvider);

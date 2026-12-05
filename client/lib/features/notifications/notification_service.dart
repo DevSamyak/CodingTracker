@@ -26,6 +26,7 @@ class NotificationService {
   final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
   bool _ready = false;
+  void Function(String route)? _onNavigate;
 
   static const NotificationDetails _details = NotificationDetails(
     android: AndroidNotificationDetails(
@@ -42,6 +43,10 @@ class NotificationService {
     ),
   );
 
+  void attachNavigationHandler(void Function(String route) handler) {
+    _onNavigate = handler;
+  }
+
   Future<void> init() async {
     if (_ready) return;
     try {
@@ -54,6 +59,14 @@ class NotificationService {
       );
       await _plugin.initialize(
         const InitializationSettings(android: android, iOS: darwin),
+        onDidReceiveNotificationResponse: (response) {
+          final payload = response.payload;
+          if (payload != null && payload.startsWith('/')) {
+            _onNavigate?.call(payload);
+          } else if (payload != null && payload.isNotEmpty) {
+            _onNavigate?.call('/contests');
+          }
+        },
       );
       await _plugin
           .resolvePlatformSpecificImplementation<
@@ -162,6 +175,22 @@ class NotificationService {
       await _plugin.cancelAll();
     } catch (e) {
       debugPrint('[Notifications] cancelAll failed: $e');
+    }
+  }
+
+  /// Displays a foreground remote push notification as a heads-up local alert.
+  Future<void> showRemoteAlert({
+    required String title,
+    required String body,
+    String route = '/contests',
+    String? dedupeTag,
+  }) async {
+    if (!_ready) return;
+    try {
+      final id = notificationId(dedupeTag ?? '$title|$body', 0);
+      await _plugin.show(id, title, body, _details, payload: route);
+    } catch (e) {
+      debugPrint('[Notifications] showRemoteAlert failed: $e');
     }
   }
 

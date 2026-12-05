@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 
@@ -21,6 +22,16 @@ class LocalStore {
 
   static Future<LocalStore> open() async {
     await Hive.initFlutter();
+    return _openBoxes();
+  }
+
+  @visibleForTesting
+  static Future<LocalStore> openInDirectory(String directoryPath) async {
+    Hive.init(directoryPath);
+    return _openBoxes();
+  }
+
+  static Future<LocalStore> _openBoxes() async {
     final profiles = await Hive.openBox<String>('profiles');
     final rivals = await Hive.openBox<String>('rivals');
     final contests = await Hive.openBox<String>('contests');

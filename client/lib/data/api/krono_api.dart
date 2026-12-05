@@ -81,6 +81,24 @@ class KronoApi {
     }
   }
 
+  Future<Map<String, dynamic>> _sendMap(
+    String method,
+    String path, {
+    Object? data,
+  }) async {
+    try {
+      final res = method == 'PATCH'
+          ? await _dio.patch<dynamic>(path, data: data)
+          : await _dio.post<dynamic>(path, data: data);
+      return _asMap(res.data);
+    } on DioException catch (e) {
+      throw _mapError(e);
+    } on FormatException {
+      throw const ApiException('Unexpected response from the server.',
+          code: 'unknown');
+    }
+  }
+
   Map<String, dynamic> _asMap(dynamic data) {
     if (data is Map<String, dynamic>) return data;
     throw const FormatException('Expected a JSON object');
@@ -286,6 +304,94 @@ class KronoApi {
   Future<PotdResponse> potd() async {
     final json = await _getMap('/api/v1/potd');
     return PotdResponse.fromJson(json);
+  }
+
+  Future<Map<String, dynamic>> registerNotificationDevice({
+    required String token,
+    String? deviceId,
+    required String timezone,
+    required List<PlatformId> platforms,
+    String? quietStart,
+    String? quietEnd,
+    required String tone,
+    int dailyCap = 3,
+    List<({PlatformId platform, String handle})>? handles,
+    List<({PlatformId platform, String handle, int? lastRating})>? rivals,
+    bool? streakActiveToday,
+  }) {
+    return _sendMap(
+      'POST',
+      '/api/v1/notifications/register-device',
+      data: {
+        'token': token,
+        if (deviceId != null) 'deviceId': deviceId,
+        'timezone': timezone,
+        'platforms': [for (final p in platforms) p.name],
+        'quietStart': quietStart,
+        'quietEnd': quietEnd,
+        'tone': tone,
+        'dailyCap': dailyCap,
+        if (handles != null)
+          'handles': [
+            for (final h in handles)
+              {'platformId': h.platform.name, 'handle': h.handle},
+          ],
+        if (rivals != null)
+          'rivals': [
+            for (final r in rivals)
+              {
+                'platformId': r.platform.name,
+                'handle': r.handle,
+                if (r.lastRating != null) 'lastRating': r.lastRating,
+              },
+          ],
+        if (streakActiveToday != null) 'streakActiveToday': streakActiveToday,
+      },
+    );
+  }
+
+  Future<Map<String, dynamic>> updateNotificationPreferences({
+    required String token,
+    String? timezone,
+    List<PlatformId>? platforms,
+    String? quietStart,
+    String? quietEnd,
+    bool clearQuietHours = false,
+    String? tone,
+    int? dailyCap,
+    List<({PlatformId platform, String handle})>? handles,
+    List<({PlatformId platform, String handle, int? lastRating})>? rivals,
+    bool? streakActiveToday,
+  }) {
+    return _sendMap(
+      'PATCH',
+      '/api/v1/notifications/preferences',
+      data: {
+        'token': token,
+        if (timezone != null) 'timezone': timezone,
+        if (platforms != null) 'platforms': [for (final p in platforms) p.name],
+        if (quietStart != null) 'quietStart': quietStart,
+        if (quietEnd != null) 'quietEnd': quietEnd,
+        if (clearQuietHours) 'clearQuietHours': true,
+        if (tone != null) 'tone': tone,
+        if (dailyCap != null) 'dailyCap': dailyCap,
+        if (handles != null)
+          'handles': [
+            for (final h in handles)
+              {'platformId': h.platform.name, 'handle': h.handle},
+          ],
+        if (rivals != null)
+          'rivals': [
+            for (final r in rivals)
+              {
+                'platformId': r.platform.name,
+                'handle': r.handle,
+                if (r.lastRating != null) 'lastRating': r.lastRating,
+              },
+          ],
+        if (streakActiveToday != null) 'streakActiveToday': streakActiveToday,
+      },
+    );
   }
 }
 
