@@ -282,6 +282,24 @@ class TopicBandStat(CamelModel):
     accuracy_pct: float
 
 
+class PerformanceTrend(CamelModel):
+    tier: Literal[
+        "Exceptional",
+        "Better than last round",
+        "On par",
+        "Slightly lagged",
+        "First round",
+    ] = "On par"
+    is_first_contest: bool = False
+    previous_contest_id: Optional[str] = None
+    previous_contest_name: Optional[str] = None
+    previous_solved_count: Optional[int] = None
+    delta_solved: Optional[int] = None
+    delta_rating: Optional[int] = None
+    delta_wrong_submissions: Optional[int] = None
+    summary: str = ""
+
+
 class ContestAutopsyMetrics(CamelModel):
     platform_id: PlatformId
     handle: str
@@ -290,8 +308,14 @@ class ContestAutopsyMetrics(CamelModel):
     user_rating: int = 0
     solved_count: int = 0
     total_problems: int = 0
+    attempted_count: int = 0
+    solve_accuracy_pct: Optional[float] = None
+    wrong_submissions: int = 0
     time_to_first_ac_minutes: Optional[float] = None
+    last_ac_minutes: Optional[float] = None
+    contest_duration_minutes: Optional[int] = None
     total_penalty_minutes_lost: int = 0
+    performance_trend: Optional[PerformanceTrend] = None
     next_unsolved_upsolve_target: Optional[ProblemCandidate] = None
     weakest_tags: List[str] = Field(default_factory=list)
     topic_accuracy_matrix: List[TopicBandStat] = Field(default_factory=list)
@@ -309,6 +333,7 @@ class ContestCoachReport(CamelModel):
     platform_id: PlatformId
     handle: str
     contest_id: str
+    analysis_version: int = 1
     headline: str
     rank_cost_analysis: str
     immediate_upsolve: Optional[RecommendedProblem] = None

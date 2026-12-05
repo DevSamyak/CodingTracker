@@ -558,7 +558,7 @@ def _rank_candidates(
     strict.sort(key=lambda item: (item[0], item[1], item[2].problem_id))
     relaxed.sort(key=lambda item: (item[0], item[1], item[2].problem_id))
     chosen = [item[2] for item in strict[:limit]]
-    if len(chosen) < limit:
+    if len(chosen) < min(3, limit):
         seen = {c.problem_id for c in chosen}
         for _, _, item in relaxed:
             if item.problem_id not in seen:

@@ -453,8 +453,18 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(review_res.status_code, 200)
                     body = review_res.json()
                     self.assertEqual(body["provider"], "deterministic")
+                    self.assertEqual(body["analysisVersion"], 2)
                     self.assertEqual(body["metrics"]["totalPenaltyMinutesLost"], 80)
+                    self.assertEqual(body["metrics"]["attemptedCount"], 3)
+                    self.assertAlmostEqual(body["metrics"]["solveAccuracyPct"], 33.3, places=1)
+                    self.assertEqual(body["metrics"]["wrongSubmissions"], 4)
+                    self.assertEqual(body["metrics"]["lastAcMinutes"], 15.0)
                     self.assertEqual(body["immediateUpsolve"]["problemId"], "2000B")
+                    plan_text = "\n".join(body["sevenDayMicroPlan"]).lower()
+                    self.assertIn("virtual contest", plan_text)
+                    self.assertIn("sprint", plan_text)
+                    for slop in ("great effort", "consistency is key", "unlock your potential", "keep practicing", "delve into"):
+                        self.assertNotIn(slop, plan_text)
             finally:
                 for k, v in old_env.items():
                     if v is None:
@@ -462,3 +472,151 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
                     else:
                         os.environ[k] = v
                 get_settings.cache_clear()
+
+    async def test_performance_trend_tiers_first_round_and_v2_cache_busting(self) -> None:
+        from app.schemas.models import ContestResult
+        from app.services.analytics_service import (
+            _SubmissionItem,
+            _build_performance_trend,
+            compute_autopsy_metrics,
+        )
+
+        # Previous contest history (newest first): 2000 -> 1999 -> 1998
+        history = [
+            ContestResult(event="CF Round 2000", contest_id="2000", place=300, rating_change=62, new_rating=1462),
+            ContestResult(event="CF Round 1999", contest_id="1999", place=900, rating_change=-10, new_rating=1400),
+            ContestResult(event="CF Round 1998", contest_id="1998", place=1200, rating_change=None, new_rating=1410),
+        ]
+        all_subs = [
+            _SubmissionItem("1999A", "A", "P1", 900, ["math"], "https://example.com/1", "OK", True, 100, "1999"),
+            _SubmissionItem("1999B", "B", "P2", 1200, ["greedy"], "https://example.com/2", "WRONG_ANSWER", False, 200, "1999"),
+            _SubmissionItem("1999B", "B", "P2", 1200, ["greedy"], "https://example.com/2", "WRONG_ANSWER", False, 250, "1999"),
+        ]
+
+        # Exceptional (+2 solved & +62 rating vs 1999)
+        exc_trend = _build_performance_trend(
+            contest_id="2000",
+            contest_name="CF Round 2000",
+            solved_count=3,
+            wrong_submissions=0,
+            history=history,
+            all_submissions=all_subs,
+        )
+        self.assertIsNotNone(exc_trend)
+        assert exc_trend is not None
+        self.assertEqual(exc_trend.tier, "Exceptional")
+        self.assertEqual(exc_trend.delta_solved, 2)
+        self.assertEqual(exc_trend.delta_rating, 62)
+        self.assertEqual(exc_trend.delta_wrong_submissions, -2)
+
+        # Better than last round (+1 solved vs 1999, moderate rating)
+        better_trend = _build_performance_trend(
+            contest_id="2000",
+            contest_name="CF Round 2000",
+            solved_count=2,
+            wrong_submissions=1,
+            history=[
+                ContestResult(event="CF Round 2000", contest_id="2000", place=500, rating_change=20, new_rating=1420),
+                history[1],
+            ],
+            all_submissions=all_subs,
+        )
+        assert better_trend is not None
+        self.assertEqual(better_trend.tier, "Better than last round")
+
+        # On par (same solved, same wrongs, tiny delta)
+        on_par_trend = _build_performance_trend(
+            contest_id="2000",
+            contest_name="CF Round 2000",
+            solved_count=1,
+            wrong_submissions=2,
+            history=[
+                ContestResult(event="CF Round 2000", contest_id="2000", place=800, rating_change=4, new_rating=1404),
+                history[1],
+            ],
+            all_submissions=all_subs,
+        )
+        assert on_par_trend is not None
+        self.assertEqual(on_par_trend.tier, "On par")
+
+        # Slightly lagged (0 vs 1 solved & negative rating)
+        lag_trend = _build_performance_trend(
+            contest_id="2000",
+            contest_name="CF Round 2000",
+            solved_count=0,
+            wrong_submissions=3,
+            history=[
+                ContestResult(event="CF Round 2000", contest_id="2000", place=1500, rating_change=-30, new_rating=1370),
+                history[1],
+            ],
+            all_submissions=all_subs,
+        )
+        assert lag_trend is not None
+        self.assertEqual(lag_trend.tier, "Slightly lagged")
+
+        # First-ever rated contest (1998) handles gracefully with zero fabricated delta
+        first_trend = _build_performance_trend(
+            contest_id="1998",
+            contest_name="CF Round 1998",
+            solved_count=1,
+            wrong_submissions=1,
+            history=history,
+            all_submissions=all_subs,
+        )
+        assert first_trend is not None
+        self.assertEqual(first_trend.tier, "First round")
+        self.assertTrue(first_trend.is_first_contest)
+        self.assertIsNone(first_trend.delta_solved)
+        self.assertIsNone(first_trend.delta_rating)
+
+        # Deterministic duration + clock check
+        m = compute_autopsy_metrics(
+            platform_id="codeforces",
+            handle="alice",
+            contest_id="2000",
+            contest_name="CF Round 2000",
+            user_rating=1400,
+            contest_start_sec=1000,
+            contest_duration_minutes=120,
+            contest_problems=[],
+            contest_submissions=[
+                _SubmissionItem("2000A", "A", "A", 900, ["math"], "https://example.com/a", "OK", True, 1600),
+                _SubmissionItem("2000B", "B", "B", 1300, ["dp"], "https://example.com/b", "WRONG_ANSWER", False, 2200),
+                _SubmissionItem("2000B", "B", "B", 1300, ["dp"], "https://example.com/b", "OK", True, 3400),
+            ],
+        )
+        self.assertEqual(m.solved_count, 2)
+        self.assertEqual(m.attempted_count, 2)
+        self.assertEqual(m.solve_accuracy_pct, 100.0)
+        self.assertEqual(m.wrong_submissions, 1)
+        self.assertEqual(m.time_to_first_ac_minutes, 10.0)
+        self.assertEqual(m.last_ac_minutes, 40.0)
+        self.assertEqual(m.contest_duration_minutes, 120)
+
+        # v2 cache busting: stale v1 cached report regenerates cleanly to v2
+        http = _cf_http_double()
+        db = Database("sqlite+aiosqlite:///:memory:")
+        try:
+            await bootstrap_schema(db.engine)
+            catalog_repo = CatalogRepository(db)
+            await CatalogService(http=http, repo=catalog_repo).sync_catalog()
+            profiles = ProfileService(
+                {"codeforces": _CoachStubProfileProvider("codeforces", rating=1400)},
+                CacheManager(l1_ttl=60),
+            )
+            analytics = AnalyticsService(http=http, profiles=profiles, catalog_repo=catalog_repo)
+            report_repo = AIReportRepository(db)
+            coach = CoachService(analytics=analytics, report_repo=report_repo)
+
+            first = await coach.contest_review(platform_id="codeforces", handle="alice", contest_id="2000")
+            self.assertEqual(first.analysis_version, 2)
+            # Overwrite DB with legacy v1 report
+            v1_stale = first.model_copy(update={"analysis_version": 1, "headline": "OLD STALE V1"})
+            await report_repo.save(v1_stale)
+
+            regenerated = await coach.contest_review(platform_id="codeforces", handle="alice", contest_id="2000")
+            self.assertFalse(regenerated.cached)
+            self.assertEqual(regenerated.analysis_version, 2)
+            self.assertNotEqual(regenerated.headline, "OLD STALE V1")
+        finally:
+            await db.dispose()
