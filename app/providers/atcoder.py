@@ -51,8 +51,9 @@ def parse_contest_results(history: List[Dict[str, Any]]) -> List[ContestResult]:
             date = datetime.fromisoformat(h["EndTime"])
         except (KeyError, ValueError):
             date = None
-        rows.append({"event": h.get("ContestName"), "date": date, "place": h.get("Place") or 0,
-                     "new_rating": h.get("NewRating")})
+        slug = (h.get("ContestScreenName") or "").split(".")[0] or None
+        rows.append({"event": h.get("ContestName"), "contest_id": slug, "date": date,
+                     "place": h.get("Place") or 0, "new_rating": h.get("NewRating")})
     return with_deltas(rows)
 
 

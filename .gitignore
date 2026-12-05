@@ -1,6 +1,49 @@
-__pycache__/
+# 1. Environment & Secrets (NEVER commit real keys)
 .env
-.venv/
-*.pyc
+.env.*
+!.env.example
+*firebase-adminsdk*.json
+*service-account*.json
+*.pem
+*.key
+
+# 2. Local Fallback Databases (Phase 1 SQLite)
 *.db
-.env.example
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# 3. Python Virtual Environments & Bytecode
+.venv/
+venv/
+env/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# 4. Testing, Coverage & Linter Caches
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# 5. Logs & Runtime Artifacts
+*.log
+logs/
+tmp/
+
+# 6. macOS & IDE Metadata
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+.vscode/
+.idea/

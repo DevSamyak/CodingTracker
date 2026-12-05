@@ -14,13 +14,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..schemas.models import (
     Contest,
+    ContestCoachReport,
     DevicePreferencesPatchRequest,
     DeviceRegistrationRequest,
     HandleSyncItem,
     NotificationTone,
+    ProblemCandidate,
     RivalSyncItem,
 )
-from .models import ContestCache, DeviceToken, NotificationLog, Rival, User, UserHandle
+from .models import AIReport, ContestCache, DeviceToken, NotificationLog, ProblemCatalog, Rival, User, UserHandle
 from .session import Database
 
 log = logging.getLogger(__name__)
@@ -526,3 +528,238 @@ class InMemoryNotificationRepository:
         self._dedupe.add(dedupe_key)
         self._logs.append((dedupe_key, device_token_id, _ensure_utc(sent_at or datetime.now(timezone.utc))))
         return True
+
+
+def _rank_candidates(
+    rows: Iterable[ProblemCandidate],
+    *,
+    min_rating: int,
+    max_rating: int,
+    target_tags: List[str],
+    exclude_ids: set[str],
+    limit: int,
+) -> List[ProblemCandidate]:
+    wanted_tags = {t.lower() for t in target_tags}
+    mid = (min_rating + max_rating) / 2.0
+    strict: List[Tuple[int, float, ProblemCandidate]] = []
+    relaxed: List[Tuple[int, float, ProblemCandidate]] = []
+
+    for c in rows:
+        if c.problem_id in exclude_ids:
+            continue
+        overlap = sum(1 for t in c.tags if t.lower() in wanted_tags)
+        dist = abs((c.rating or mid) - mid)
+        score = (-overlap, dist, c.problem_id)
+        if c.rating is not None and min_rating <= c.rating <= max_rating:
+            strict.append((score[0], score[1], c))
+        elif c.rating is None or (min_rating - 250 <= c.rating <= max_rating + 250):
+            relaxed.append((score[0], score[1], c))
+
+    strict.sort(key=lambda item: (item[0], item[1], item[2].problem_id))
+    relaxed.sort(key=lambda item: (item[0], item[1], item[2].problem_id))
+    chosen = [item[2] for item in strict[:limit]]
+    if len(chosen) < limit:
+        seen = {c.problem_id for c in chosen}
+        for _, _, item in relaxed:
+            if item.problem_id not in seen:
+                chosen.append(item)
+                seen.add(item.problem_id)
+            if len(chosen) >= limit:
+                break
+    return chosen
+
+
+class CatalogRepository:
+    def __init__(self, db: Database):
+        self._db = db
+
+    async def upsert_many(self, problems: Iterable[ProblemCandidate]) -> int:
+        items = list(problems)
+        if not items:
+            return 0
+        now = datetime.now(timezone.utc)
+        total = 0
+        async with self._db.session() as sess:
+            for offset in range(0, len(items), 400):
+                chunk = items[offset : offset + 400]
+                pids = list({p.platform_id for p in chunk})
+                prob_ids = [p.problem_id for p in chunk]
+                existing_rows = (
+                    await sess.execute(
+                        select(ProblemCatalog).where(
+                            ProblemCatalog.platform_id.in_(pids),
+                            ProblemCatalog.problem_id.in_(prob_ids),
+                        )
+                    )
+                ).scalars().all()
+                by_key = {(r.platform_id, r.problem_id): r for r in existing_rows}
+
+                for p in chunk:
+                    key = (p.platform_id, p.problem_id)
+                    tags_str = json.dumps(p.tags)
+                    row = by_key.get(key)
+                    if row is None:
+                        sess.add(
+                            ProblemCatalog(
+                                platform_id=p.platform_id,
+                                problem_id=p.problem_id,
+                                name=p.name,
+                                rating=p.rating,
+                                tags_json=tags_str,
+                                url=p.url,
+                                updated_at=now,
+                            )
+                        )
+                    else:
+                        row.name = p.name
+                        row.rating = p.rating
+                        row.tags_json = tags_str
+                        row.url = p.url
+                        row.updated_at = now
+                    total += 1
+            await sess.commit()
+        return total
+
+    async def find_candidates(
+        self,
+        platform_id: str,
+        *,
+        min_rating: int,
+        max_rating: int,
+        target_tags: List[str],
+        exclude_ids: set[str],
+        limit: int = 5,
+    ) -> List[ProblemCandidate]:
+        async with self._db.session() as sess:
+            rows = (
+                await sess.execute(
+                    select(ProblemCatalog).where(ProblemCatalog.platform_id == platform_id)
+                )
+            ).scalars().all()
+        candidates: List[ProblemCandidate] = []
+        for row in rows:
+            try:
+                tags = json.loads(row.tags_json or "[]")
+            except Exception:
+                tags = []
+            candidates.append(
+                ProblemCandidate(
+                    platform_id=row.platform_id,  # type: ignore[arg-type]
+                    problem_id=row.problem_id,
+                    name=row.name,
+                    rating=row.rating,
+                    tags=[str(t) for t in tags] if isinstance(tags, list) else [],
+                    url=row.url,
+                )
+            )
+        return _rank_candidates(
+            candidates,
+            min_rating=min_rating,
+            max_rating=max_rating,
+            target_tags=target_tags,
+            exclude_ids=exclude_ids,
+            limit=limit,
+        )
+
+
+class InMemoryCatalogRepository:
+    def __init__(self) -> None:
+        self._store: Dict[Tuple[str, str], ProblemCandidate] = {}
+
+    async def upsert_many(self, problems: Iterable[ProblemCandidate]) -> int:
+        count = 0
+        for p in problems:
+            self._store[(p.platform_id, p.problem_id)] = p
+            count += 1
+        return count
+
+    async def find_candidates(
+        self,
+        platform_id: str,
+        *,
+        min_rating: int,
+        max_rating: int,
+        target_tags: List[str],
+        exclude_ids: set[str],
+        limit: int = 5,
+    ) -> List[ProblemCandidate]:
+        rows = [c for (pid, _), c in self._store.items() if pid == platform_id]
+        return _rank_candidates(
+            rows,
+            min_rating=min_rating,
+            max_rating=max_rating,
+            target_tags=target_tags,
+            exclude_ids=exclude_ids,
+            limit=limit,
+        )
+
+
+class AIReportRepository:
+    def __init__(self, db: Database):
+        self._db = db
+
+    async def get(self, platform_id: str, handle: str, contest_id: str) -> Optional[ContestCoachReport]:
+        norm_handle = handle.strip().lower()
+        async with self._db.session() as sess:
+            row = (
+                await sess.execute(
+                    select(AIReport).where(
+                        AIReport.platform_id == platform_id,
+                        AIReport.handle == norm_handle,
+                        AIReport.contest_id == contest_id.strip(),
+                    )
+                )
+            ).scalar_one_or_none()
+        if row is None:
+            return None
+        try:
+            report = ContestCoachReport.model_validate(json.loads(row.report_json))
+            return report.model_copy(update={"cached": True})
+        except Exception as exc:
+            log.warning("Corrupt AIReport row %s ignored: %r", row.id, exc)
+            return None
+
+    async def save(self, report: ContestCoachReport) -> None:
+        norm_handle = report.handle.strip().lower()
+        cid = report.contest_id.strip()
+        payload = report.model_copy(update={"cached": False}).model_dump_json(by_alias=True)
+        now = datetime.now(timezone.utc)
+        async with self._db.session() as sess:
+            row = (
+                await sess.execute(
+                    select(AIReport).where(
+                        AIReport.platform_id == report.platform_id,
+                        AIReport.handle == norm_handle,
+                        AIReport.contest_id == cid,
+                    )
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                sess.add(
+                    AIReport(
+                        platform_id=report.platform_id,
+                        handle=norm_handle,
+                        contest_id=cid,
+                        report_json=payload,
+                        provider=report.provider,
+                        created_at=now,
+                    )
+                )
+            else:
+                row.report_json = payload
+                row.provider = report.provider
+                row.created_at = now
+            await sess.commit()
+
+
+class InMemoryAIReportRepository:
+    def __init__(self) -> None:
+        self._store: Dict[Tuple[str, str, str], ContestCoachReport] = {}
+
+    async def get(self, platform_id: str, handle: str, contest_id: str) -> Optional[ContestCoachReport]:
+        hit = self._store.get((platform_id, handle.strip().lower(), contest_id.strip()))
+        return hit.model_copy(update={"cached": True}) if hit is not None else None
+
+    async def save(self, report: ContestCoachReport) -> None:
+        key = (report.platform_id, report.handle.strip().lower(), report.contest_id.strip())
+        self._store[key] = report.model_copy(update={"cached": False})

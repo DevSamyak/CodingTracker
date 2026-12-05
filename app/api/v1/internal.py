@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Header
 from ...config import get_settings
 from ...core.errors import AppError, UnauthorizedError
 from ...deps import Services, get_services
-from ...schemas.models import DispatchAlertsResponse
+from ...schemas.models import CatalogSyncResponse, DispatchAlertsResponse
 
 router = APIRouter(prefix="/internal/jobs", tags=["internal"])
 
@@ -33,3 +33,16 @@ async def dispatch_alerts(
     if svc.notifications is None:
         raise AppError("Notification service is unavailable")
     return await svc.notifications.dispatch_alerts(force_dry_run=dry_run)
+
+
+@router.post(
+    "/sync-catalog",
+    response_model=CatalogSyncResponse,
+    dependencies=[Depends(_verify_cron_secret)],
+)
+async def sync_catalog(
+    svc: Services = Depends(get_services),
+) -> CatalogSyncResponse:
+    if svc.catalog is None:
+        raise AppError("Catalog service is unavailable")
+    return await svc.catalog.sync_catalog()

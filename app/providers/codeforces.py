@@ -26,6 +26,7 @@ def parse_profile(provider: "CodeforcesProvider", user: Dict[str, Any],
 
 def parse_contest_results(rating_history: List[Dict[str, Any]]) -> List[ContestResult]:
     return [ContestResult(event=r.get("contestName") or "Contest",
+                          contest_id=str(r["contestId"]) if r.get("contestId") is not None else None,
                           date=from_epoch(r["ratingUpdateTimeSeconds"]), place=r.get("rank") or 0,
                           rating_change=r["newRating"] - r["oldRating"], new_rating=r["newRating"])
             for r in rating_history]

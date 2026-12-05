@@ -15,14 +15,21 @@ from .core.errors import AppError
 from .core.httpx_client import CircuitBreaker, HttpxClient
 from .core.rate_limit import SlidingWindowRateLimiter
 from .db import (
+    AIReportRepository,
+    CatalogRepository,
     ContestCacheRepository,
     Database,
+    InMemoryAIReportRepository,
+    InMemoryCatalogRepository,
     InMemoryNotificationRepository,
     NotificationRepository,
     bootstrap_schema,
     normalize_database_url,
 )
 from .deps import Services
+from .services.analytics_service import AnalyticsService
+from .services.catalog_service import CatalogService
+from .services.coach_service import CoachService, build_coach_llm
 from .services.contest_service import ContestService
 from .services.notification_service import FirebasePushSender, NotificationService
 from .services.potd_service import PotdService
@@ -89,12 +96,29 @@ async def lifespan(app: FastAPI):
         contest_repo=contest_repo,
         sender=notif_sender,
     )
+    catalog_repo = CatalogRepository(db) if db is not None else InMemoryCatalogRepository()
+    catalog_svc = CatalogService(http=http, repo=catalog_repo)
+    analytics_svc = AnalyticsService(http=http, profiles=profiles_svc, catalog_repo=catalog_repo)
+    report_repo = AIReportRepository(db) if db is not None else InMemoryAIReportRepository()
+    coach_llm = build_coach_llm(
+        gemini_api_key=s.gemini_api_key,
+        groq_api_key=s.groq_api_key,
+        timeout_seconds=s.http_timeout_seconds,
+    )
+    coach_svc = CoachService(
+        analytics=analytics_svc,
+        report_repo=report_repo,
+        llm=coach_llm,
+        rate_limiter=rate_limiter,
+    )
 
     app.state.services = Services(
         profiles=profiles_svc,
         contests=contests_svc,
         potd=PotdService(providers["leetcode"], cache, s.potd_ttl_seconds),  # type: ignore[arg-type]
         notifications=notifications_svc,
+        catalog=catalog_svc,
+        coach=coach_svc,
         cache=cache,
         db=db,
         rate_limiter=rate_limiter,
