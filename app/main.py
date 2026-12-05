@@ -1,0 +1,119 @@
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from .api.v1.router import api_router
+from .config import get_settings
+from .core.cache import CacheManager, UpstashRedisClient
+from .core.errors import AppError
+from .core.httpx_client import CircuitBreaker, HttpxClient
+from .core.rate_limit import SlidingWindowRateLimiter
+from .db import ContestCacheRepository, Database, bootstrap_schema, normalize_database_url
+from .deps import Services
+from .services.contest_service import ContestService
+from .services.potd_service import PotdService
+from .services.profile_service import ProfileService
+from .services.registry import build_providers
+
+log = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    s = get_settings()
+
+    redis_client = (
+        UpstashRedisClient(s.upstash_redis_rest_url, s.upstash_redis_rest_token)
+        if s.upstash_redis_rest_url and s.upstash_redis_rest_token
+        else None
+    )
+    cache = CacheManager(l2=redis_client, l1_ttl=float(s.l1_ttl_seconds))
+    rate_limiter = SlidingWindowRateLimiter(redis=redis_client)
+
+    db_url = normalize_database_url(s.database_url, s.local_sqlite_url)
+    db: Database | None = None
+    contest_repo: ContestCacheRepository | None = None
+    try:
+        db = Database(db_url)
+        await bootstrap_schema(db.engine)
+        contest_repo = ContestCacheRepository(db)
+    except Exception as exc:
+        log.warning("Database initialization failed (%s); continuing without DB persistence: %r", db_url, exc)
+        if db is not None:
+            await db.dispose()
+        db = None
+
+    breaker = CircuitBreaker(
+        failure_threshold=s.circuit_failure_threshold,
+        open_seconds=float(s.circuit_open_seconds),
+    )
+    http = HttpxClient(timeout=s.http_timeout_seconds, circuit_breaker=breaker)
+    providers = build_providers(http, s.clist_username, s.clist_api_key)
+
+    app.state.services = Services(
+        profiles=ProfileService(
+            providers,
+            cache,
+            profile_ttl=float(s.profile_soft_ttl_seconds),
+            history_ttl=float(s.history_ttl_seconds),
+            profile_hard_ttl=float(s.profile_hard_ttl_seconds),
+        ),
+        contests=ContestService(
+            providers,
+            cache,
+            ttl=float(s.contests_soft_ttl_seconds),
+            hard_ttl=float(s.contests_hard_ttl_seconds),
+            near_soft_ttl=float(s.contests_near_soft_ttl_seconds),
+            repo=contest_repo,
+        ),
+        potd=PotdService(providers["leetcode"], cache, s.potd_ttl_seconds),  # type: ignore[arg-type]
+        cache=cache,
+        db=db,
+        rate_limiter=rate_limiter,
+    )
+    try:
+        yield
+    finally:
+        await cache.aclose()
+        await http.aclose()
+        if db is not None:
+            await db.dispose()
+
+
+app = FastAPI(
+    title="CpTracker API",
+    version="1.0.0",
+    description="Aggregates Codeforces, LeetCode, CodeChef, AtCoder, GeeksforGeeks, HackerRank and "
+    "TopCoder data for the Krono Flutter app.",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=get_settings().cors_origins,
+    allow_methods=["GET", "POST", "PATCH"],
+    allow_headers=["*"],
+)
+
+
+@app.exception_handler(AppError)
+async def app_error_handler(_: Request, exc: AppError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status_code, content={"error": {"code": exc.code, "message": exc.message}})
+
+
+@app.get("/health", tags=["meta"])
+async def health(request: Request) -> dict:
+    svc: Services | None = getattr(request.app.state, "services", None)
+    return {
+        "status": "ok",
+        "redis": bool(svc and svc.cache and svc.cache.has_l2),
+        "database": bool(svc and svc.db is not None),
+    }
+
+
+app.include_router(api_router)
