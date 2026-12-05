@@ -65,7 +65,19 @@ class ContestService:
             rows = await self._providers[pid].upcoming_contests()
             if self._repo is not None:
                 try:
-                    await self._repo.upsert_many(rows, synced_at=self._now_fn())
+                    delays = await self._repo.upsert_many(rows, synced_at=self._now_fn())
+                    if delays:
+                        existing = await self._cache.get_value(f"contests:delays:{pid}", ttl=3600)
+                        merged = list(existing) if isinstance(existing, list) else []
+                        for d in delays:
+                            merged.append(
+                                {
+                                    "contest": d.contest.model_dump(mode="json"),
+                                    "previous_start": d.previous_start.isoformat(),
+                                    "new_start": d.new_start.isoformat(),
+                                }
+                            )
+                        await self._cache.set_value(f"contests:delays:{pid}", merged, ttl=3600)
                 except Exception as exc:
                     log.warning("Failed persisting contests_cache for %s: %r", pid, exc)
             return rows

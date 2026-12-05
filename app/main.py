@@ -7,15 +7,24 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from .api.v1 import internal
 from .api.v1.router import api_router
 from .config import get_settings
 from .core.cache import CacheManager, UpstashRedisClient
 from .core.errors import AppError
 from .core.httpx_client import CircuitBreaker, HttpxClient
 from .core.rate_limit import SlidingWindowRateLimiter
-from .db import ContestCacheRepository, Database, bootstrap_schema, normalize_database_url
+from .db import (
+    ContestCacheRepository,
+    Database,
+    InMemoryNotificationRepository,
+    NotificationRepository,
+    bootstrap_schema,
+    normalize_database_url,
+)
 from .deps import Services
 from .services.contest_service import ContestService
+from .services.notification_service import FirebasePushSender, NotificationService
 from .services.potd_service import PotdService
 from .services.profile_service import ProfileService
 from .services.registry import build_providers
@@ -55,23 +64,37 @@ async def lifespan(app: FastAPI):
     http = HttpxClient(timeout=s.http_timeout_seconds, circuit_breaker=breaker)
     providers = build_providers(http, s.clist_username, s.clist_api_key)
 
+    profiles_svc = ProfileService(
+        providers,
+        cache,
+        profile_ttl=float(s.profile_soft_ttl_seconds),
+        history_ttl=float(s.history_ttl_seconds),
+        profile_hard_ttl=float(s.profile_hard_ttl_seconds),
+    )
+    contests_svc = ContestService(
+        providers,
+        cache,
+        ttl=float(s.contests_soft_ttl_seconds),
+        hard_ttl=float(s.contests_hard_ttl_seconds),
+        near_soft_ttl=float(s.contests_near_soft_ttl_seconds),
+        repo=contest_repo,
+    )
+    notif_repo = NotificationRepository(db) if db is not None else InMemoryNotificationRepository()
+    notif_sender = FirebasePushSender(s.firebase_credentials_json)
+    notifications_svc = NotificationService(
+        contests=contests_svc,
+        profiles=profiles_svc,
+        cache=cache,
+        repo=notif_repo,
+        contest_repo=contest_repo,
+        sender=notif_sender,
+    )
+
     app.state.services = Services(
-        profiles=ProfileService(
-            providers,
-            cache,
-            profile_ttl=float(s.profile_soft_ttl_seconds),
-            history_ttl=float(s.history_ttl_seconds),
-            profile_hard_ttl=float(s.profile_hard_ttl_seconds),
-        ),
-        contests=ContestService(
-            providers,
-            cache,
-            ttl=float(s.contests_soft_ttl_seconds),
-            hard_ttl=float(s.contests_hard_ttl_seconds),
-            near_soft_ttl=float(s.contests_near_soft_ttl_seconds),
-            repo=contest_repo,
-        ),
+        profiles=profiles_svc,
+        contests=contests_svc,
         potd=PotdService(providers["leetcode"], cache, s.potd_ttl_seconds),  # type: ignore[arg-type]
+        notifications=notifications_svc,
         cache=cache,
         db=db,
         rate_limiter=rate_limiter,
@@ -117,3 +140,4 @@ async def health(request: Request) -> dict:
 
 
 app.include_router(api_router)
+app.include_router(internal.router)

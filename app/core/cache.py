@@ -331,6 +331,21 @@ class CacheManager:
             return None
         return CacheResult(value=entry.value, stale=True, cached_at=entry.stored_at)
 
+    async def get_value(self, key: str, *, ttl: float = 86400) -> Optional[Any]:
+        """Read a JSON-serializable helper value from L1/L2 cache."""
+        norm_key = normalize_cache_key(key)
+        entry = self._l1_get(norm_key)
+        if entry is None:
+            entry = await self._l2_get(norm_key, ttl, None)
+        return entry.value if entry is not None else None
+
+    async def set_value(self, key: str, value: Any, *, ttl: float = 86400) -> None:
+        """Write a JSON-serializable helper value to L1/L2 cache."""
+        norm_key = normalize_cache_key(key)
+        now = self._clock()
+        self._l1_put(norm_key, value, now, ttl)
+        await self._l2_put(norm_key, value, now, ttl, None)
+
     async def get_or_set(
         self,
         key: str,

@@ -10,7 +10,13 @@ from .models import (
     User,
     UserHandle,
 )
-from .repositories import ContestCacheRepository
+from .repositories import (
+    ContestCacheRepository,
+    ContestDelay,
+    InMemoryNotificationRepository,
+    NotificationRepository,
+    StoredDevice,
+)
 from .session import Database, normalize_database_url
 
 __all__ = [
@@ -18,11 +24,15 @@ __all__ = [
     "Base",
     "ContestCache",
     "ContestCacheRepository",
+    "ContestDelay",
     "Database",
     "DeviceToken",
+    "InMemoryNotificationRepository",
     "NotificationLog",
+    "NotificationRepository",
     "ProblemCatalog",
     "Rival",
+    "StoredDevice",
     "User",
     "UserHandle",
     "bootstrap_schema",
