@@ -13,6 +13,8 @@ from ..providers.codeforces import BASE as CF_BASE
 from ..providers.leetcode import GRAPHQL as LC_GRAPHQL
 from ..schemas.models import (
     ContestAutopsyMetrics,
+    ContestResult,
+    PerformanceTrend,
     PlatformId,
     ProblemAttemptBreakdown,
     ProblemCandidate,
@@ -66,12 +68,170 @@ class _SubmissionItem:
     verdict: str
     is_ac: bool
     timestamp_sec: int
+    contest_id: Optional[str] = None
 
 
 @dataclass
 class AutopsyResult:
     metrics: ContestAutopsyMetrics
     candidates: List[ProblemCandidate] = field(default_factory=list)
+    candidate_reasons: Dict[str, str] = field(default_factory=dict)
+
+
+def _format_topic_label(tag: str) -> str:
+    special = {
+        "dp": "Dynamic Programming",
+        "dfs and similar": "DFS & Graphs",
+        "dsu": "Disjoint Set Union",
+        "fft": "FFT",
+        "bitmasks": "Bitmasks",
+        "binary search": "Binary Search",
+        "two pointers": "Two Pointers",
+        "data structures": "Data Structures",
+        "number theory": "Number Theory",
+    }
+    low = tag.strip().lower()
+    if low in special:
+        return special[low]
+    return low.replace("_", " ").title() if low else "Problem Solving"
+
+
+def _compute_contest_submission_stats(
+    subs: List[_SubmissionItem],
+) -> Tuple[int, int]:
+    """Return (solved_count, wrong_submissions) from a contest's submissions."""
+    by_prob: Dict[str, List[_SubmissionItem]] = {}
+    for s in sorted(subs, key=lambda x: x.timestamp_sec):
+        by_prob.setdefault(s.problem_id, []).append(s)
+
+    solved = 0
+    wrongs = 0
+    for prob_subs in by_prob.values():
+        prob_solved = False
+        for s in prob_subs:
+            if s.is_ac:
+                prob_solved = True
+                break
+            if s.verdict.upper() != "COMPILATION_ERROR":
+                wrongs += 1
+        if prob_solved:
+            solved += 1
+    return solved, wrongs
+
+
+def _build_performance_trend(
+    *,
+    contest_id: str,
+    contest_name: str,
+    solved_count: int,
+    wrong_submissions: int,
+    history: List[ContestResult],
+    all_submissions: List[_SubmissionItem],
+) -> Optional[PerformanceTrend]:
+    if not history:
+        return None
+
+    clean_cid = contest_id.strip().lower()
+    clean_name = contest_name.strip().lower()
+    match_idx: Optional[int] = None
+    for idx, entry in enumerate(history):
+        if entry.contest_id and entry.contest_id.strip().lower() == clean_cid:
+            match_idx = idx
+            break
+        if entry.event and entry.event.strip().lower() == clean_name:
+            match_idx = idx
+            break
+
+    if match_idx is None:
+        return None
+
+    current_entry = history[match_idx]
+    if match_idx + 1 >= len(history):
+        return PerformanceTrend(
+            tier="First round",
+            is_first_contest=True,
+            summary="First rated contest on record — this round sets your baseline.",
+        )
+
+    prev_entry = history[match_idx + 1]
+    prev_cid = prev_entry.contest_id.strip() if prev_entry.contest_id else None
+    delta_rating = current_entry.rating_change
+
+    prev_solved: Optional[int] = None
+    delta_solved: Optional[int] = None
+    delta_wrongs: Optional[int] = None
+
+    if prev_cid:
+        prev_subs = [
+            s
+            for s in all_submissions
+            if s.contest_id is not None and s.contest_id.strip().lower() == prev_cid.lower()
+        ]
+        if prev_subs:
+            prev_solved, prev_wrongs = _compute_contest_submission_stats(prev_subs)
+            delta_solved = solved_count - prev_solved
+            delta_wrongs = wrong_submissions - prev_wrongs
+
+    if (delta_solved is not None and delta_solved >= 2) or (
+        delta_rating is not None and delta_rating >= 50
+    ):
+        tier = "Exceptional"
+    elif (
+        (delta_solved is not None and delta_solved > 0)
+        or (
+            delta_solved == 0
+            and delta_wrongs is not None
+            and delta_wrongs <= -2
+        )
+        or (delta_rating is not None and delta_rating >= 15)
+    ):
+        tier = "Better than last round"
+    elif (
+        (delta_solved is not None and delta_solved < 0)
+        or (delta_wrongs is not None and delta_wrongs >= 2)
+        or (delta_rating is not None and delta_rating <= -15)
+    ):
+        tier = "Slightly lagged"
+    else:
+        tier = "On par"
+
+    prev_label = prev_entry.event or (f"Contest #{prev_cid}" if prev_cid else "your previous round")
+    details: List[str] = []
+    if prev_solved is not None and delta_solved is not None:
+        if delta_solved > 0:
+            details.append(f"up from {prev_solved} solved in {prev_label}")
+        elif delta_solved < 0:
+            details.append(f"{solved_count} vs {prev_solved} solved in {prev_label}")
+        else:
+            details.append(f"matched {prev_solved} solved from {prev_label}")
+    else:
+        details.append(f"vs {prev_label}")
+
+    if delta_wrongs is not None and delta_wrongs != 0:
+        fewer_or_more = "fewer" if delta_wrongs < 0 else "more"
+        count = abs(delta_wrongs)
+        noun = "wrong try" if count == 1 else "wrong tries"
+        details.append(f"{count} {fewer_or_more} {noun}")
+
+    if delta_rating is not None:
+        sign = "+" if delta_rating >= 0 else ""
+        details.append(f"{sign}{delta_rating} rating")
+
+    summary = "; ".join(details)
+    if summary:
+        summary = summary[0].upper() + summary[1:] + "."
+
+    return PerformanceTrend(
+        tier=tier,  # type: ignore[arg-type]
+        is_first_contest=False,
+        previous_contest_id=prev_cid,
+        previous_contest_name=prev_entry.event,
+        previous_solved_count=prev_solved,
+        delta_solved=delta_solved,
+        delta_rating=delta_rating,
+        delta_wrong_submissions=delta_wrongs,
+        summary=summary,
+    )
 
 
 def compute_autopsy_metrics(
@@ -82,9 +242,11 @@ def compute_autopsy_metrics(
     contest_name: str,
     user_rating: int,
     contest_start_sec: Optional[int],
+    contest_duration_minutes: Optional[int] = None,
     contest_problems: List[_ProblemSpec],
     contest_submissions: List[_SubmissionItem],
     all_submissions: Optional[List[_SubmissionItem]] = None,
+    performance_trend: Optional[PerformanceTrend] = None,
 ) -> ContestAutopsyMetrics:
     penalty_per_wrong = _PENALTY_MIN_BY_PLATFORM.get(platform_id, 10)
     ordered_specs: Dict[str, _ProblemSpec] = {p.problem_id: p for p in contest_problems}
@@ -110,13 +272,19 @@ def compute_autopsy_metrics(
         start_sec = min(s.timestamp_sec for s in contest_submissions)
 
     first_ac_sec: Optional[int] = None
+    last_ac_sec: Optional[int] = None
     breakdown: List[ProblemAttemptBreakdown] = []
     total_penalty_lost = 0
+    total_wrong_submissions = 0
     solved_count = 0
-    next_unsolved: Optional[ProblemCandidate] = None
+    attempted_count = 0
+    first_failed_attempted: Optional[ProblemCandidate] = None
+    first_untouched_unsolved: Optional[ProblemCandidate] = None
 
     for spec in ordered_specs.values():
         subs = subs_by_problem.get(spec.problem_id, [])
+        if subs:
+            attempted_count += 1
         solved = False
         wrong_count = 0
         ac_sec: Optional[int] = None
@@ -130,14 +298,16 @@ def compute_autopsy_metrics(
                     ac_sec = s.timestamp_sec
                     if first_ac_sec is None or s.timestamp_sec < first_ac_sec:
                         first_ac_sec = s.timestamp_sec
+                    if last_ac_sec is None or s.timestamp_sec > last_ac_sec:
+                        last_ac_sec = s.timestamp_sec
                 break
             elif s.verdict.upper() != "COMPILATION_ERROR":
                 wrong_count += 1
 
         if solved:
             solved_count += 1
-        elif next_unsolved is None:
-            next_unsolved = ProblemCandidate(
+        else:
+            cand = ProblemCandidate(
                 platform_id=platform_id,
                 problem_id=spec.problem_id,
                 name=spec.name,
@@ -145,9 +315,14 @@ def compute_autopsy_metrics(
                 tags=list(spec.tags),
                 url=spec.url,
             )
+            if wrong_count > 0 and first_failed_attempted is None:
+                first_failed_attempted = cand
+            elif first_untouched_unsolved is None:
+                first_untouched_unsolved = cand
 
         penalty_lost = wrong_count * penalty_per_wrong
         total_penalty_lost += penalty_lost
+        total_wrong_submissions += wrong_count
         time_to_ac = (
             round(max(0.0, (ac_sec - start_sec) / 60.0), 1)
             if (ac_sec is not None and start_sec is not None)
@@ -170,15 +345,26 @@ def compute_autopsy_metrics(
             )
         )
 
+    next_unsolved = first_failed_attempted or first_untouched_unsolved
+
     time_to_first_ac = (
         round(max(0.0, (first_ac_sec - start_sec) / 60.0), 1)
         if (first_ac_sec is not None and start_sec is not None)
         else None
     )
+    time_to_last_ac = (
+        round(max(0.0, (last_ac_sec - start_sec) / 60.0), 1)
+        if (last_ac_sec is not None and start_sec is not None)
+        else None
+    )
+    solve_accuracy_pct = (
+        round((solved_count / attempted_count) * 100.0, 1)
+        if attempted_count > 0
+        else None
+    )
 
     # Topic accuracy matrix over user's submission history (or contest submissions)
     matrix_source = all_submissions if all_submissions else contest_submissions
-    # Aggregate per (problem_id) -> solved?, wrong_attempts, tags, rating
     prob_stats: Dict[str, Tuple[bool, int, List[str], Optional[int]]] = {}
     for sub in sorted(matrix_source, key=lambda s: s.timestamp_sec):
         solved_prev, wrong_prev, tags, rating = prob_stats.get(
@@ -191,8 +377,8 @@ def compute_autopsy_metrics(
         else:
             prob_stats[sub.problem_id] = (False, wrong_prev + 1, tags or list(sub.tags), rating or sub.rating)
 
-    band_agg: Dict[Tuple[str, str], List[int]] = {}  # (tag, band) -> [attempted, solved, wrong]
-    tag_totals: Dict[str, List[int]] = {}  # tag -> [attempted, solved, wrong]
+    band_agg: Dict[Tuple[str, str], List[int]] = {}
+    tag_totals: Dict[str, List[int]] = {}
     for is_solved, wrongs, tags, rating in prob_stats.values():
         band = rating_band_for(rating)
         for tag in tags or ["general"]:
@@ -238,13 +424,68 @@ def compute_autopsy_metrics(
         user_rating=user_rating,
         solved_count=solved_count,
         total_problems=len(breakdown),
+        attempted_count=attempted_count,
+        solve_accuracy_pct=solve_accuracy_pct,
+        wrong_submissions=total_wrong_submissions,
         time_to_first_ac_minutes=time_to_first_ac,
+        last_ac_minutes=time_to_last_ac,
+        contest_duration_minutes=contest_duration_minutes,
         total_penalty_minutes_lost=total_penalty_lost,
+        performance_trend=performance_trend,
         next_unsolved_upsolve_target=next_unsolved,
         weakest_tags=weakest_tags,
         topic_accuracy_matrix=matrix[:20],
         problem_breakdown=breakdown,
     )
+
+
+def _build_candidate_reason(
+    cand: ProblemCandidate,
+    *,
+    is_contest_gap: bool,
+    metrics: ContestAutopsyMetrics,
+    failed_or_unsolved: List[ProblemAttemptBreakdown],
+) -> str:
+    topic = _format_topic_label(cand.tags[0]) if cand.tags else "Contest Pattern"
+    if is_contest_gap:
+        matched = next((p for p in failed_or_unsolved if p.problem_id == cand.problem_id), None)
+        parts: List[str] = []
+        if matched is not None and matched.wrong_submissions > 0:
+            noun = "WA" if matched.wrong_submissions == 1 else "WAs"
+            parts.append(f"Finish the one that got away ({matched.wrong_submissions} {noun})")
+        else:
+            parts.append("Missed in contest")
+        parts.append(topic)
+        if cand.rating:
+            parts.append(str(cand.rating))
+        return " • ".join(parts)
+
+    cand_tags = {t.lower() for t in cand.tags}
+    gap_prob = next(
+        (
+            p
+            for p in failed_or_unsolved
+            if any(t.lower() in cand_tags for t in p.tags)
+        ),
+        None,
+    )
+    lead = (
+        f"Targets Problem {gap_prob.index or gap_prob.problem_id} gap"
+        if gap_prob is not None
+        else "Weak-topic sprint"
+    )
+    parts = [lead, topic]
+    if cand.rating and metrics.user_rating > 0:
+        diff = cand.rating - metrics.user_rating
+        if diff > 0:
+            parts.append(f"+{diff} above your rating")
+        elif diff < 0:
+            parts.append(f"{diff} vs your rating")
+        else:
+            parts.append(f"{cand.rating} (at your rating)")
+    elif cand.rating:
+        parts.append(str(cand.rating))
+    return " • ".join(parts)
 
 
 class AnalyticsService:
@@ -280,19 +521,19 @@ class AnalyticsService:
 
         solved_ids: Set[str] = set()
         if platform_id == "codeforces":
-            contest_name, start_sec, specs, contest_subs, all_subs = await self._fetch_codeforces(
-                clean_handle, clean_cid, solved_ids
+            contest_name, start_sec, duration_min, specs, contest_subs, all_subs = (
+                await self._fetch_codeforces(clean_handle, clean_cid, solved_ids)
             )
         elif platform_id == "atcoder":
-            contest_name, start_sec, specs, contest_subs, all_subs = await self._fetch_atcoder(
-                clean_handle, clean_cid, solved_ids
+            contest_name, start_sec, duration_min, specs, contest_subs, all_subs = (
+                await self._fetch_atcoder(clean_handle, clean_cid, solved_ids)
             )
         elif platform_id == "leetcode":
-            contest_name, start_sec, specs, contest_subs, all_subs = await self._fetch_leetcode(
-                clean_handle, clean_cid, solved_ids
+            contest_name, start_sec, duration_min, specs, contest_subs, all_subs = (
+                await self._fetch_leetcode(clean_handle, clean_cid, solved_ids)
             )
         else:
-            raise BadRequestError(f"Contest autopsy is not supported for platform '{platform_id}'")
+            raise BadRequestError(f"Contest analysis is not supported for platform '{platform_id}'")
 
         metrics = compute_autopsy_metrics(
             platform_id=platform_id,
@@ -301,32 +542,87 @@ class AnalyticsService:
             contest_name=contest_name,
             user_rating=user_rating,
             contest_start_sec=start_sec,
+            contest_duration_minutes=duration_min,
             contest_problems=specs,
             contest_submissions=contest_subs,
             all_submissions=all_subs,
         )
 
-        # Query catalog for 3-5 verified problems matching [user_rating, user_rating + 200]
-        target_min = max(800, user_rating) if user_rating > 0 else 1000
-        target_max = target_min + 200
+        # Previous rated contest comparison on same platform
+        history: List[ContestResult] = []
+        try:
+            history = await self._profiles.contest_history(platform_id, clean_handle, limit=30)
+        except Exception as exc:
+            log.debug("Previous contest history unavailable for %s/%s: %r", platform_id, clean_handle, exc)
+
+        trend = _build_performance_trend(
+            contest_id=clean_cid,
+            contest_name=metrics.contest_name,
+            solved_count=metrics.solved_count,
+            wrong_submissions=metrics.wrong_submissions,
+            history=history,
+            all_submissions=all_subs,
+        )
+        if trend is not None:
+            metrics = metrics.model_copy(update={"performance_trend": trend})
+
+        # Section 3: anchor catalog selection strictly to failed/unsolved contest topics & [rating-100, rating+200]
+        failed_or_unsolved = sorted(
+            [p for p in metrics.problem_breakdown if not p.solved],
+            key=lambda p: (0 if p.wrong_submissions > 0 else 1, p.index),
+        )
+        contest_weak_tags: List[str] = []
+        for p in failed_or_unsolved:
+            for tag in p.tags:
+                if tag not in contest_weak_tags:
+                    contest_weak_tags.append(tag)
+        target_tags = contest_weak_tags or metrics.weakest_tags
+
+        anchor_prob = next((p for p in failed_or_unsolved if p.rating and p.rating > 0), None)
+        anchor_rating = (
+            user_rating
+            if user_rating > 0
+            else (anchor_prob.rating if anchor_prob and anchor_prob.rating else 1200)
+        )
+        target_min = max(800, anchor_rating - 100)
+        target_max = anchor_rating + 200
+
         candidates = await self._catalog.find_candidates(
             platform_id,
             min_rating=target_min,
             max_rating=target_max,
-            target_tags=metrics.weakest_tags,
+            target_tags=target_tags,
             exclude_ids=solved_ids,
             limit=5,
         )
         if metrics.next_unsolved_upsolve_target is not None:
             next_up = metrics.next_unsolved_upsolve_target
-            if all(c.url != next_up.url for c in candidates):
-                candidates = [next_up, *candidates[:4]]
+            filtered_rest = [c for c in candidates if c.url != next_up.url]
+            candidates = [next_up, *filtered_rest[:4]]
 
-        return AutopsyResult(metrics=metrics, candidates=candidates[:5])
+        chosen = candidates[:5]
+        reasons: Dict[str, str] = {}
+        next_up_url = metrics.next_unsolved_upsolve_target.url if metrics.next_unsolved_upsolve_target else None
+        for c in chosen:
+            reasons[c.url] = _build_candidate_reason(
+                c,
+                is_contest_gap=(next_up_url is not None and c.url == next_up_url),
+                metrics=metrics,
+                failed_or_unsolved=failed_or_unsolved,
+            )
+
+        return AutopsyResult(metrics=metrics, candidates=chosen, candidate_reasons=reasons)
 
     async def _fetch_codeforces(
         self, handle: str, contest_id: str, solved_ids: Set[str]
-    ) -> Tuple[str, Optional[int], List[_ProblemSpec], List[_SubmissionItem], List[_SubmissionItem]]:
+    ) -> Tuple[
+        str,
+        Optional[int],
+        Optional[int],
+        List[_ProblemSpec],
+        List[_SubmissionItem],
+        List[_SubmissionItem],
+    ]:
         try:
             cid_num = int(contest_id)
         except ValueError as exc:
@@ -342,6 +638,7 @@ class AnalyticsService:
 
         contest_name = f"Codeforces Contest {contest_id}"
         start_sec: Optional[int] = None
+        duration_min: Optional[int] = None
         specs: List[_ProblemSpec] = []
 
         try:
@@ -355,6 +652,9 @@ class AnalyticsService:
                 contest_name = contest_obj.get("name") or contest_name
                 if contest_obj.get("startTimeSeconds") is not None:
                     start_sec = int(contest_obj["startTimeSeconds"])
+                raw_dur = contest_obj.get("durationSeconds")
+                if isinstance(raw_dur, (int, float)) and raw_dur > 0:
+                    duration_min = int(raw_dur) // 60
                 for p in res.get("problems") or []:
                     idx = str(p.get("index") or "")
                     pid = f"{cid_num}{idx}"
@@ -371,8 +671,10 @@ class AnalyticsService:
         except Exception as exc:
             log.debug("Codeforces contest.standings fallback for %s: %r", contest_id, exc)
 
-        contest_subs: List[_SubmissionItem] = []
+        contest_live_subs: List[_SubmissionItem] = []
+        contest_all_subs: List[_SubmissionItem] = []
         all_subs: List[_SubmissionItem] = []
+        live_types = {"CONTESTANT", "OUT_OF_COMPETITION", "VIRTUAL"}
         for s in raw_subs:
             prob = s.get("problem") or {}
             p_cid = prob.get("contestId")
@@ -384,6 +686,7 @@ class AnalyticsService:
             is_ac = verdict == "OK"
             if is_ac:
                 solved_ids.add(pid)
+            participant_type = str((s.get("author") or {}).get("participantType") or "")
             item = _SubmissionItem(
                 problem_id=pid,
                 index=idx,
@@ -394,17 +697,27 @@ class AnalyticsService:
                 verdict=verdict,
                 is_ac=is_ac,
                 timestamp_sec=int(s.get("creationTimeSeconds") or 0),
+                contest_id=str(p_cid),
             )
             all_subs.append(item)
             if str(p_cid) == str(cid_num):
-                # Prefer official/contest submissions when contest window known; include all contest attempts
-                contest_subs.append(item)
+                contest_all_subs.append(item)
+                if participant_type in live_types:
+                    contest_live_subs.append(item)
 
-        return contest_name, start_sec, specs, contest_subs, all_subs
+        contest_subs = contest_live_subs if contest_live_subs else contest_all_subs
+        return contest_name, start_sec, duration_min, specs, contest_subs, all_subs
 
     async def _fetch_atcoder(
         self, handle: str, contest_id: str, solved_ids: Set[str]
-    ) -> Tuple[str, Optional[int], List[_ProblemSpec], List[_SubmissionItem], List[_SubmissionItem]]:
+    ) -> Tuple[
+        str,
+        Optional[int],
+        Optional[int],
+        List[_ProblemSpec],
+        List[_SubmissionItem],
+        List[_SubmissionItem],
+    ]:
         raw_subs = await self._http.get_json(
             ATCODER_SUBMISSIONS_URL,
             params={"user": handle, "from_second": 0},
@@ -454,16 +767,24 @@ class AnalyticsService:
                 verdict=verdict,
                 is_ac=is_ac,
                 timestamp_sec=int(s.get("epoch_second") or 0),
+                contest_id=p_cid,
             )
             all_subs.append(item)
             if p_cid == contest_id:
                 contest_subs.append(item)
 
-        return f"AtCoder {contest_id.upper()}", None, specs, contest_subs, all_subs
+        return f"AtCoder {contest_id.upper()}", None, None, specs, contest_subs, all_subs
 
     async def _fetch_leetcode(
         self, handle: str, contest_id: str, solved_ids: Set[str]
-    ) -> Tuple[str, Optional[int], List[_ProblemSpec], List[_SubmissionItem], List[_SubmissionItem]]:
+    ) -> Tuple[
+        str,
+        Optional[int],
+        Optional[int],
+        List[_ProblemSpec],
+        List[_SubmissionItem],
+        List[_SubmissionItem],
+    ]:
         query = """
         query recentSubs($username: String!, $limit: Int!) {
           recentSubmissionList(username: $username, limit: $limit) {
@@ -500,6 +821,7 @@ class AnalyticsService:
                     verdict=status,
                     is_ac=is_ac,
                     timestamp_sec=int(row.get("timestamp") or 0),
+                    contest_id=contest_id,
                 )
             )
-        return f"LeetCode {contest_id}", None, [], subs[:4], subs
+        return f"LeetCode {contest_id}", None, None, [], subs[:4], subs
