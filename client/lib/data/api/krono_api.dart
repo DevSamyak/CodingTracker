@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/config/app_config.dart';
+import '../models/coach_report.dart';
 import '../models/contest.dart';
 import '../models/history.dart';
 import '../models/platform.dart';
@@ -392,6 +393,25 @@ class KronoApi {
         if (streakActiveToday != null) 'streakActiveToday': streakActiveToday,
       },
     );
+  }
+
+  Future<ContestCoachReport> contestReview({
+    required PlatformId platform,
+    required String handle,
+    required String contestId,
+    bool forceRegenerate = false,
+  }) async {
+    final json = await _sendMap(
+      'POST',
+      '/api/v1/coach/contest-review',
+      data: {
+        'platformId': platform.name,
+        'handle': handle.trim(),
+        'contestId': contestId.trim(),
+        if (forceRegenerate) 'forceRegenerate': true,
+      },
+    );
+    return ContestCoachReport.fromJson(json);
   }
 }
 

@@ -17,6 +17,7 @@ class RatingPoint {
 class ContestResult {
   const ContestResult({
     required this.event,
+    this.contestId,
     this.date,
     this.place = 0,
     this.ratingChange,
@@ -24,6 +25,7 @@ class ContestResult {
   });
 
   final String event;
+  final String? contestId;
   final DateTime? date;
   final int place;
   final int? ratingChange;
@@ -31,6 +33,7 @@ class ContestResult {
 
   factory ContestResult.fromJson(Map<String, dynamic> json) => ContestResult(
         event: json['event']?.toString() ?? 'Contest',
+        contestId: json['contestId']?.toString(),
         date: DateTime.tryParse(json['date']?.toString() ?? ''),
         place: (json['place'] as num?)?.toInt() ?? 0,
         ratingChange: (json['ratingChange'] as num?)?.toInt(),

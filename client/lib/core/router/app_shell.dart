@@ -22,10 +22,11 @@ class AppShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tabs = <_Tab>[
+    const tabs = <_Tab>[
       _Tab('Home', Icons.dashboard_outlined, Icons.dashboard_rounded),
       _Tab('Contests', Icons.emoji_events_outlined, Icons.emoji_events_rounded),
       _Tab('Rivals', Icons.sports_martial_arts_outlined, Icons.sports_martial_arts_rounded),
+      _Tab('Analysis', Icons.insights_outlined, Icons.insights_rounded),
     ];
     final pal = context.pal;
     final bottomInset = MediaQuery.paddingOf(context).bottom;
@@ -33,10 +34,10 @@ class AppShell extends StatelessWidget {
     return Scaffold(
       body: navigationShell,
       bottomNavigationBar: Container(
-        height: 68 + bottomInset,
+        height: 70 + bottomInset,
         padding: EdgeInsets.only(
-          top: 8,
-          bottom: bottomInset > 0 ? bottomInset : 8,
+          top: 6,
+          bottom: bottomInset > 0 ? bottomInset : 6,
         ),
         decoration: BoxDecoration(
           color: pal.tabBarBg,

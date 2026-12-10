@@ -43,3 +43,35 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Environment files, signing material, and local credentials
+.env
+.env.*
+*.env
+*.pem
+*.key
+*.p8
+*.p12
+*.pfx
+*.mobileprovision
+*.jks
+*.keystore
+key.properties
+secrets.properties
+credentials.json
+*service-account*.json
+*service_account*.json
+*serviceAccount*.json
+*firebase-adminsdk*.json
+
+# Project-specific Firebase configuration
+.firebaserc
+.firebase/
+firebase.json
+google-services.json
+GoogleService-Info.plist
+firebase_options.dart
+/web/firebase-messaging-sw.js
+
+# Generated Android reports
+/android/build/

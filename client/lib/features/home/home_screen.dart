@@ -19,6 +19,7 @@ import '../profile/profiles_provider.dart';
 import 'home_widget_sync.dart';
 import 'potd_provider.dart';
 import 'streak_provider.dart';
+import 'widgets/coach_spotlight_card.dart';
 import 'widgets/cumulative_stats.dart';
 import 'widgets/daily_goal_card.dart';
 import 'widgets/potd_card.dart';
@@ -160,47 +161,50 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      PillTag(
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 6,
-                              height: 6,
-                              decoration: const BoxDecoration(
-                                color: Color(0xFF10B981),
-                                shape: BoxShape.circle,
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        PillTag(
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: const BoxDecoration(
+                                  color: Color(0xFF10B981),
+                                  shape: BoxShape.circle,
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              formatHeaderDate(now),
-                              style: AppText.ui(
-                                size: 10,
-                                weight: FontWeight.w900,
-                                letterSpacing: 0.8,
-                                color: pal.onSurfaceVariant,
+                              const SizedBox(width: 6),
+                              Text(
+                                formatHeaderDate(now),
+                                style: AppText.ui(
+                                  size: 10,
+                                  weight: FontWeight.w900,
+                                  letterSpacing: 0.8,
+                                  color: pal.onSurfaceVariant,
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-                      if (syncedAt != null || profiles.isNotEmpty)
-                        SyncedChip(syncedAt: syncedAt, isStale: anyStale),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  const _Logo(),
-                ],
+                        if (syncedAt != null || profiles.isNotEmpty)
+                          SyncedChip(syncedAt: syncedAt, isStale: anyStale),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    const _Logo(),
+                  ],
+                ),
               ),
+              const SizedBox(width: 12),
               settingsButton,
             ],
           ),
@@ -324,6 +328,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     ),
                   ),
 
+                const CoachSpotlightCard(),
                 const DailyGoalCard(),
                 const SizedBox(height: 26),
 

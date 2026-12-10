@@ -1,11 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../core/theme/app_palette.dart';
 import '../../core/theme/app_text.dart';
 import '../../core/utils/format.dart';
+import '../../core/utils/haptics.dart';
 import '../../core/widgets/skeleton.dart';
+import '../../data/models/history.dart';
+import '../../data/models/platform.dart';
 import '../../data/models/unified_profile.dart';
+import '../coach/coach_screen.dart';
 import 'history_providers.dart';
 import 'rating_chart.dart' show HistoryNotice;
 
@@ -35,73 +40,146 @@ class ContestHistory extends ConsumerWidget {
         if (entries.isEmpty) {
           return const HistoryNotice(text: 'No contests played yet');
         }
+        final supportsCoach = profile.platformId == PlatformId.codeforces ||
+            profile.platformId == PlatformId.atcoder ||
+            profile.platformId == PlatformId.leetcode;
+        void openAnalysis(ContestResult entry) {
+          final cid = entry.contestId?.trim() ?? '';
+          if (!supportsCoach || cid.isEmpty) return;
+          Haptics.light();
+          final router = GoRouter.maybeOf(context);
+          if (router != null) {
+            if (Navigator.of(context).canPop()) {
+              Navigator.of(context).pop();
+            }
+            router.go(
+              Uri(
+                path: '/coach',
+                queryParameters: {
+                  'platform': profile.platformId.name,
+                  'handle': profile.username,
+                  'contestId': cid,
+                  'contestName': entry.event,
+                },
+              ).toString(),
+            );
+          } else {
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => ContestCoachScreen(
+                  platform: profile.platformId,
+                  handle: profile.username,
+                  contestId: cid,
+                  contestName: entry.event,
+                ),
+              ),
+            );
+          }
+        }
+
         return Column(
           children: [
             for (var i = 0; i < entries.length; i++)
-              Container(
-                padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
-                decoration: BoxDecoration(
-                  border: i < entries.length - 1
-                      ? Border(
-                          bottom: BorderSide(
-                            color: pal.isDark
-                                ? const Color(0x0FFFFFFF)
-                                : const Color(0x0D000000),
-                            width: 0.5,
+              InkWell(
+                onTap: supportsCoach && (entries[i].contestId ?? '').isNotEmpty
+                    ? () => openAnalysis(entries[i])
+                    : null,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
+                  decoration: BoxDecoration(
+                    border: i < entries.length - 1
+                        ? Border(
+                            bottom: BorderSide(
+                              color: pal.isDark
+                                  ? const Color(0x0FFFFFFF)
+                                  : const Color(0x0D000000),
+                              width: 0.5,
+                            ),
+                          )
+                        : null,
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 36,
+                        height: 28,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: pal.subtleFill,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          entries[i].place > 0 ? '#${entries[i].place}' : '—',
+                          style: AppText.ui(
+                            size: 11,
+                            weight: FontWeight.w800,
+                            color: pal.onSurfaceVariant,
                           ),
-                        )
-                      : null,
-                ),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 36,
-                      height: 28,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: pal.subtleFill,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        entries[i].place > 0 ? '#${entries[i].place}' : '—',
-                        style: AppText.ui(
-                          size: 11,
-                          weight: FontWeight.w800,
-                          color: pal.onSurfaceVariant,
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            entries[i].event,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppText.ui(
-                              size: 12,
-                              weight: FontWeight.w600,
-                              color: pal.onSurface,
-                            ),
-                          ),
-                          if (entries[i].date != null) ...[
-                            const SizedBox(height: 1),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
                             Text(
-                              formatFullDate(entries[i].date!),
+                              entries[i].event,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: AppText.ui(
-                                size: 10,
-                                color: pal.onSurfaceVariant,
+                                size: 12,
+                                weight: FontWeight.w600,
+                                color: pal.onSurface,
                               ),
                             ),
+                            if (entries[i].date != null) ...[
+                              const SizedBox(height: 1),
+                              Text(
+                                formatFullDate(entries[i].date!),
+                                style: AppText.ui(
+                                  size: 10,
+                                  color: pal.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    _Delta(change: entries[i].ratingChange),
-                  ],
+                      if (supportsCoach &&
+                          (entries[i].contestId ?? '').isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        GestureDetector(
+                          onTap: () => openAnalysis(entries[i]),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 9, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: pal.primaryContainer,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.auto_awesome_rounded,
+                                    size: 11, color: pal.primary),
+                                const SizedBox(width: 4),
+                                Text(
+                                  'Analyze',
+                                  style: AppText.ui(
+                                    size: 10,
+                                    weight: FontWeight.w800,
+                                    color: pal.primary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(width: 10),
+                      _Delta(change: entries[i].ratingChange),
+                    ],
+                  ),
                 ),
               ),
           ],

@@ -1,8 +1,9 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../data/models/platform.dart';
+import '../../features/coach/coach_screen.dart';
 import '../../features/contests/contests_screen.dart';
 import '../../features/home/home_screen.dart';
 import '../../features/onboarding/onboarding_provider.dart';
@@ -60,6 +61,22 @@ final routerProvider = Provider<GoRouter>((ref) {
             GoRoute(
               path: '/rivals',
               builder: (context, state) => const RivalsScreen(),
+            ),
+          ]),
+          StatefulShellBranch(routes: [
+            GoRoute(
+              path: '/coach',
+              builder: (context, state) {
+                final q = state.uri.queryParameters;
+                final pid =
+                    PlatformId.tryParse(q['platform']) ?? PlatformId.codeforces;
+                return ContestCoachScreen(
+                  platform: pid,
+                  handle: q['handle'] ?? '',
+                  contestId: q['contestId'] ?? '',
+                  contestName: q['contestName'],
+                );
+              },
             ),
           ]),
         ],
