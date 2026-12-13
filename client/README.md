@@ -15,7 +15,7 @@ flutter pub get
 flutter run
 ```
 
-The app points to `https://codlybackend.onrender.com` by default. To test against a local backend from the Android emulator (debug builds permit cleartext HTTP to `10.0.2.2`):
+The app points to `https://cptracker-api.onrender.com` by default. To test against a local backend from the Android emulator (debug builds permit cleartext HTTP to `10.0.2.2`):
 
 ```sh
 flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8000

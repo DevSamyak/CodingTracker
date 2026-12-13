@@ -3,13 +3,13 @@
 /// Point the app at your backend with:
 ///   flutter run --dart-define=API_BASE_URL=http://192.168.1.10:8000
 ///
-/// Defaults to the Android emulator's alias for the host machine's localhost.
+/// Defaults to the hosted CpTracker Render backend.
 class AppConfig {
   const AppConfig._();
 
   static const String apiBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'https://codlybackend.onrender.com',
+    defaultValue: 'https://cptracker-api.onrender.com',
   );
 
   /// Free-tier hosts can take a while to wake up, so the read timeout is generous.
