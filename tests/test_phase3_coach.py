@@ -11,7 +11,7 @@ from langchain_core.runnables import RunnableLambda
 from app.config import get_settings
 from app.core.cache import CacheManager
 from app.core.errors import RateLimitError
-from app.core.rate_limit import SlidingWindowRateLimiter
+from app.core.rate_limit import RedisRateLimiter
 from app.db import AIReportRepository, CatalogRepository, Database, bootstrap_schema
 from app.providers.base import PlatformProvider
 from app.schemas.models import RecommendedProblem, UnifiedProfile
@@ -230,7 +230,7 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
 
             profiles = ProfileService(
                 {"codeforces": _CoachStubProfileProvider("codeforces", rating=1400)},
-                CacheManager(l1_ttl=60),
+                CacheManager(),
             )
             analytics = AnalyticsService(http=http, profiles=profiles, catalog_repo=catalog_repo)
             res = await analytics.build_autopsy("codeforces", "alice", "2000")
@@ -254,7 +254,7 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await db.dispose()
 
-    async def test_langgraph_self_correction_and_cache_short_circuit(self) -> None:
+    async def test_lcel_self_correction_and_cache_short_circuit(self) -> None:
         http = _cf_http_double()
         db = Database("sqlite+aiosqlite:///:memory:")
         try:
@@ -263,7 +263,7 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
             await CatalogService(http=http, repo=catalog_repo).sync_catalog()
             profiles = ProfileService(
                 {"codeforces": _CoachStubProfileProvider("codeforces", rating=1400)},
-                CacheManager(l1_ttl=60),
+                CacheManager(),
             )
             analytics = AnalyticsService(http=http, profiles=profiles, catalog_repo=catalog_repo)
             report_repo = AIReportRepository(db)
@@ -277,7 +277,10 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
                 return _valid_draft()
 
             fake_llm = RunnableLambda(flaky_then_valid).with_config(tags=["gemini"])
-            limiter = SlidingWindowRateLimiter()
+            from unittest.mock import AsyncMock
+            redis = AsyncMock()
+            redis.pipeline.side_effect = [[1, 1], [2, 0], [3, 0]]
+            limiter = RedisRateLimiter(redis)
             coach = CoachService(analytics=analytics, report_repo=report_repo, llm=fake_llm, rate_limiter=limiter)
 
             report = await coach.contest_review(
@@ -326,7 +329,7 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await db.dispose()
 
-    async def test_langgraph_max_retry_cap_and_gemini_429_groq_failover(self) -> None:
+    async def test_lcel_max_retry_cap_and_gemini_429_groq_failover(self) -> None:
         http = _cf_http_double()
         db = Database("sqlite+aiosqlite:///:memory:")
         try:
@@ -335,7 +338,7 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
             await CatalogService(http=http, repo=catalog_repo).sync_catalog()
             profiles = ProfileService(
                 {"codeforces": _CoachStubProfileProvider("codeforces", rating=1400)},
-                CacheManager(l1_ttl=60),
+                CacheManager(),
             )
             analytics = AnalyticsService(http=http, profiles=profiles, catalog_repo=catalog_repo)
             report_repo = AIReportRepository(db)
@@ -602,7 +605,7 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
             await CatalogService(http=http, repo=catalog_repo).sync_catalog()
             profiles = ProfileService(
                 {"codeforces": _CoachStubProfileProvider("codeforces", rating=1400)},
-                CacheManager(l1_ttl=60),
+                CacheManager(),
             )
             analytics = AnalyticsService(http=http, profiles=profiles, catalog_repo=catalog_repo)
             report_repo = AIReportRepository(db)

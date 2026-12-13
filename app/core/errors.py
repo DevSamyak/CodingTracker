@@ -42,13 +42,6 @@ class UpstreamError(AppError):
     code = "upstream_error"
 
 
-class CircuitOpenError(UpstreamError):
-    """Raised when a provider's circuit breaker is OPEN."""
-
-    status_code = 503
-    code = "provider_degraded"
-
-
 class UpstreamHTTPError(Exception):
     """Raised by HttpClient implementations for HTTP status >= 400."""
 

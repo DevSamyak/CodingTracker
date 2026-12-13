@@ -1,7 +1,8 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from app.core.cache import AsyncTTLCache
+from app.core.cache import CacheManager
+from tests.fakes import FakeRedisBackend
 from app.core.errors import BadRequestError, NotFoundError, UpstreamError
 from app.providers.base import PlatformProvider
 from app.schemas.models import BatchItem, Contest, UnifiedProfile
@@ -41,15 +42,15 @@ class StubOther(StubProvider):
 class ProfileServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_profile_cached_and_validated(self):
         prov = StubProvider()
-        svc = ProfileService({"codeforces": prov}, AsyncTTLCache())
+        svc = ProfileService({"codeforces": prov}, CacheManager(FakeRedisBackend()))
         a = await svc.profile("codeforces", "tourist")
-        self.assertIs(a, await svc.profile("codeforces", "tourist"))
+        self.assertEqual(a, await svc.profile("codeforces", "tourist"))
         self.assertEqual(prov.profile_calls, 1)
         with self.assertRaises(BadRequestError):
             await svc.profile("codeforces", "../etc/passwd")
 
     async def test_batch_reports_per_item_errors(self):
-        svc = ProfileService({"codeforces": StubProvider()}, AsyncTTLCache())
+        svc = ProfileService({"codeforces": StubProvider()}, CacheManager(FakeRedisBackend()))
         out = await svc.batch([BatchItem(platform_id="codeforces", handle="ok"),
                                BatchItem(platform_id="codeforces", handle="ghost"),
                                BatchItem(platform_id="codeforces", handle="bad/handle"),
@@ -66,8 +67,8 @@ class ContestServiceTests(unittest.IsolatedAsyncioTestCase):
                            contest("codeforces", "3", "Live", -1), contest("codeforces", "4", "Over", -5),
                            contest("codeforces", "5", "Rating Forecast", 3)])
         ac = StubOther(fail=UpstreamError("AtCoder down"))
-        res = await ContestService({"codeforces": cf, "atcoder": ac}, AsyncTTLCache()).upcoming(
-            ["codeforces", "atcoder", "geeksforgeeks"])
+        res = await ContestService({"codeforces": cf, "atcoder": ac}, CacheManager(FakeRedisBackend())).upcoming(
+            ["codeforces", "atcoder"])
         self.assertEqual([c.name for c in res.contests], ["Live", "Soon", "Later"])
         self.assertEqual([c.phase for c in res.contests], ["running", "upcoming", "upcoming"])
         self.assertEqual([(w.platform_id, w.message) for w in res.warnings], [("atcoder", "AtCoder down")])

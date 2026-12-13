@@ -137,3 +137,11 @@ class AIReport(Base):
     report_json: Mapped[str] = mapped_column(Text)
     provider: Mapped[str] = mapped_column(String(32), default="deterministic")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class ProfileSnapshot(Base):
+    __tablename__ = "profile_snapshots"
+
+    key: Mapped[str] = mapped_column(String(256), primary_key=True)
+    payload: Mapped[str] = mapped_column(Text)
+    saved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

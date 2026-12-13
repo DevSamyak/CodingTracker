@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -14,7 +15,6 @@ from ..core.errors import NotFoundError, ValidationError
 from ..db.repositories import (
     ContestCacheRepository,
     ContestDelay,
-    InMemoryNotificationRepository,
     NotificationRepository,
     StoredDevice,
 )
@@ -31,13 +31,27 @@ from ..schemas.models import (
     PlatformId,
 )
 from .contest_service import ContestService
-from .notification_copy import render_notification
 from .profile_service import ProfileService
 
 log = logging.getLogger(__name__)
 
 TOPIC_PLATFORMS: Tuple[PlatformId, ...] = ("codeforces", "leetcode", "codechef", "atcoder")
 _HHMM_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+
+
+def render_notification(event: NotificationEventType, tone: NotificationTone, **values: Any) -> tuple[str, str]:
+    templates = {
+        "contest_24h": ("Contest tomorrow", "{contest_name} starts in about 24 hours."),
+        "contest_1h_register": ("Registration reminder", "{contest_name} starts in {minutes} minutes."),
+        "contest_10m": ("Starting soon", "{contest_name} starts in {minutes} minutes."),
+        "contest_delayed": ("Contest delayed", "{contest_name} moved to {new_time} (+{delay_minutes}m)."),
+        "rival_overtake": ("Rating update", "{rival} passed you with a rating of {rival_rating}."),
+        "streak_rescue": ("Daily practice", "Solve a problem today to keep your streak."),
+    }
+    title, body = templates[event]
+    if tone == "spicy":
+        title = {"rival_overtake": "Time for a comeback!", "streak_rescue": "Keep that streak alive!"}.get(event, title)
+    return title, body.format(**values)
 
 
 class PushSender(Protocol):
@@ -94,7 +108,7 @@ class FirebasePushSender:
             data=data,
             topic=topic,
         )
-        return str(self._messaging.send(msg))
+        return str(await asyncio.to_thread(self._messaging.send, msg))
 
     async def send_token(self, token: str, title: str, body: str, data: Dict[str, str]) -> str:
         if self.dry_run_only:
@@ -104,7 +118,7 @@ class FirebasePushSender:
             data=data,
             token=token,
         )
-        return str(self._messaging.send(msg))
+        return str(await asyncio.to_thread(self._messaging.send, msg))
 
 
 def topic_name(platform_id: str) -> str:
@@ -193,7 +207,7 @@ def _ensure_utc(dt: datetime) -> datetime:
 
 
 def _device_to_response(dev: StoredDevice) -> DevicePreferencesResponse:
-    allowed = [p for p in dev.platforms if p in {"codeforces", "leetcode", "codechef", "atcoder", "geeksforgeeks", "topcoder", "hackerrank"}]
+    allowed = [p for p in dev.platforms if p in TOPIC_PLATFORMS]
     return DevicePreferencesResponse(
         token_registered=True,
         device_id=dev.device_id,
@@ -215,7 +229,7 @@ class NotificationService:
         contests: ContestService,
         profiles: ProfileService,
         cache: CacheManager,
-        repo: Optional[NotificationRepository | InMemoryNotificationRepository] = None,
+        repo: NotificationRepository,
         contest_repo: Optional[ContestCacheRepository] = None,
         sender: Optional[PushSender] = None,
         now_fn: Callable[[], datetime] = utcnow,
@@ -223,7 +237,7 @@ class NotificationService:
         self._contests = contests
         self._profiles = profiles
         self._cache = cache
-        self._repo: NotificationRepository | InMemoryNotificationRepository = repo or InMemoryNotificationRepository()
+        self._repo: NotificationRepository = repo
         self._contest_repo = contest_repo
         self._sender: PushSender = sender or FirebasePushSender()
         self._now_fn = now_fn
@@ -257,25 +271,25 @@ class NotificationService:
     async def _store_streak_hint(self, dev: StoredDevice, active_today: bool) -> None:
         local_date, _, _ = local_day_bounds_utc(self._now_fn(), dev.timezone)
         ident = str(dev.id or dev.token)
-        await self._cache.set_value(
+        await self._cache.set(
             f"notif:streak_hint:{ident}:{local_date}",
             {"active": active_today},
-            ttl=2 * 86400,
+            ttl_seconds=2 * 86400,
         )
 
     async def _is_deduped(self, dedupe_key: str) -> bool:
-        cached = await self._cache.get_value(f"notif:dedupe:{dedupe_key}", ttl=7 * 86400)
+        cached = await self._cache.get(f"notif:dedupe:{dedupe_key}")
         if cached is not None:
             return True
         return await self._repo.is_deduped(dedupe_key)
 
     async def _mark_deduped(self, dedupe_key: str) -> None:
-        await self._cache.set_value(f"notif:dedupe:{dedupe_key}", True, ttl=7 * 86400)
+        await self._cache.set(f"notif:dedupe:{dedupe_key}", True, ttl_seconds=7 * 86400)
 
     async def _consume_cached_delays(self) -> List[ContestDelay]:
         delays: List[ContestDelay] = []
         for pid in TOPIC_PLATFORMS:
-            raw_list = await self._cache.get_value(f"contests:delays:{pid}", ttl=3600)
+            raw_list = await self._cache.get(f"contests:delays:{pid}")
             if not isinstance(raw_list, list) or not raw_list:
                 continue
             for item in raw_list:
@@ -286,7 +300,7 @@ class NotificationService:
                     delays.append(ContestDelay(contest=c, previous_start=prev_dt, new_start=new_dt))
                 except Exception:
                     continue
-            await self._cache.set_value(f"contests:delays:{pid}", [], ttl=3600)
+            await self._cache.set(f"contests:delays:{pid}", [], ttl_seconds=3600)
         return delays
 
     async def dispatch_alerts(
@@ -307,7 +321,7 @@ class NotificationService:
             except Exception as exc:
                 log.warning("Failed reading contest start snapshots: %r", exc)
         if not prev_starts:
-            snap = await self._cache.get_value("contests:last_starts", ttl=7 * 86400)
+            snap = await self._cache.get("contests:last_starts")
             if isinstance(snap, dict):
                 for cid, iso in snap.items():
                     try:
@@ -332,7 +346,7 @@ class NotificationService:
             if prev is not None and c.id not in seen_delay_ids and (new_start - prev).total_seconds() >= 60:
                 delays.append(ContestDelay(contest=c, previous_start=prev, new_start=new_start))
         if next_starts:
-            await self._cache.set_value("contests:last_starts", next_starts, ttl=7 * 86400)
+            await self._cache.set("contests:last_starts", next_starts, ttl_seconds=7 * 86400)
 
         for d in delays:
             if d.contest.platform_id not in TOPIC_PLATFORMS:
@@ -342,14 +356,13 @@ class NotificationService:
             title, body = render_notification(
                 "contest_delayed",
                 "spicy",
-                seed=dedupe_key,
                 platform_id=d.contest.platform_id,
                 contest_name=d.contest.name,
                 delay_minutes=d.delay_minutes,
                 new_time=_ensure_utc(d.new_start).strftime("%H:%M UTC"),
             )
             decisions.append(
-                await self._send_topic_alert(
+                await self._dispatch(
                     dedupe_key=dedupe_key,
                     event_type="contest_delayed",
                     platform_id=d.contest.platform_id,
@@ -377,13 +390,12 @@ class NotificationService:
             title, body = render_notification(
                 event_type,
                 "spicy",
-                seed=dedupe_key,
                 platform_id=c.platform_id,
                 contest_name=c.name,
                 minutes=max(1, int(round(delta_s / 60))),
             )
             decisions.append(
-                await self._send_topic_alert(
+                await self._dispatch(
                     dedupe_key=dedupe_key,
                     event_type=event_type,
                     platform_id=c.platform_id,
@@ -415,87 +427,6 @@ class NotificationService:
             sent_count=sent_count,
             suppressed_count=suppressed_count,
             decisions=decisions,
-        )
-
-    async def _send_topic_alert(
-        self,
-        *,
-        dedupe_key: str,
-        event_type: NotificationEventType,
-        platform_id: str,
-        title: str,
-        body: str,
-        data: Dict[str, str],
-        dry_run: bool,
-        now_utc: datetime,
-    ) -> DispatchDecision:
-        topic = topic_name(platform_id)
-        if await self._is_deduped(dedupe_key):
-            return DispatchDecision(
-                dedupe_key=dedupe_key,
-                event_type=event_type,
-                channel="topic",
-                target=topic,
-                tone="spicy",
-                title=title,
-                body=body,
-                status="suppressed_dedupe",
-                reason="already_dispatched",
-                data=data,
-            )
-
-        status: str = "dry_run" if dry_run else "sent"
-        reason: Optional[str] = None
-        if not dry_run:
-            try:
-                await self._sender.send_topic(topic, title, body, data)
-            except Exception as exc:
-                log.warning("FCM topic send failed (%s): %r", topic, exc)
-                return DispatchDecision(
-                    dedupe_key=dedupe_key,
-                    event_type=event_type,
-                    channel="topic",
-                    target=topic,
-                    tone="spicy",
-                    title=title,
-                    body=body,
-                    status="failed",
-                    reason=str(exc),
-                    data=data,
-                )
-
-        inserted = await self._repo.record_log(
-            dedupe_key,
-            event_type,
-            "topic",
-            {"target": topic, "title": title, "data": data},
-            sent_at=now_utc,
-        )
-        if not inserted:
-            return DispatchDecision(
-                dedupe_key=dedupe_key,
-                event_type=event_type,
-                channel="topic",
-                target=topic,
-                tone="spicy",
-                title=title,
-                body=body,
-                status="suppressed_dedupe",
-                reason="concurrent_dedupe",
-                data=data,
-            )
-        await self._mark_deduped(dedupe_key)
-        return DispatchDecision(
-            dedupe_key=dedupe_key,
-            event_type=event_type,
-            channel="topic",
-            target=topic,
-            tone="spicy",
-            title=title,
-            body=body,
-            status=status,  # type: ignore[arg-type]
-            reason=reason,
-            data=data,
         )
 
     async def _lookup_rating(
@@ -554,14 +485,13 @@ class NotificationService:
                 title, body = render_notification(
                     "rival_overtake",
                     dev.tone,
-                    seed=dedupe_key,
                     platform_id=platform_id,
                     rival=rival_handle,
                     rival_rating=live_rating,
                     user_rating=user_rating,
                     delta=live_rating - last_rating,
                 )
-                decision = await self._send_personal_alert(
+                decision = await self._dispatch(
                     dev=dev,
                     dedupe_key=dedupe_key,
                     event_type="rival_overtake",
@@ -595,15 +525,15 @@ class NotificationService:
             return
 
         ident = str(dev.id or dev.token)
-        hint = await self._cache.get_value(f"notif:streak_hint:{ident}:{local_date}", ttl=2 * 86400)
+        hint = await self._cache.get(f"notif:streak_hint:{ident}:{local_date}")
         solved_today: Optional[bool] = hint.get("active") if isinstance(hint, dict) and "active" in hint else None
 
         if solved_today is None and dev.handles:
-            solved_today = False
             for pid, handle in dev.handles:
                 try:
                     act = await self._profiles.activity(pid, handle, tz_offset_minutes=0, limit=30)
-                    if act.days.get(local_date, 0) > 0:
+                    solved_today = False
+                    if act.get(local_date, 0) > 0:
                         solved_today = True
                         break
                 except Exception:
@@ -616,11 +546,10 @@ class NotificationService:
         title, body = render_notification(
             "streak_rescue",
             dev.tone,
-            seed=dedupe_key,
             streak=1,
         )
         decisions.append(
-            await self._send_personal_alert(
+            await self._dispatch(
                 dev=dev,
                 dedupe_key=dedupe_key,
                 event_type="streak_rescue",
@@ -632,113 +561,40 @@ class NotificationService:
             )
         )
 
-    async def _send_personal_alert(
-        self,
-        *,
-        dev: StoredDevice,
-        dedupe_key: str,
-        event_type: NotificationEventType,
-        title: str,
-        body: str,
-        data: Dict[str, str],
-        dry_run: bool,
-        now_utc: datetime,
+    async def _dispatch(
+        self, *, dedupe_key: str, event_type: NotificationEventType, title: str, body: str,
+        data: Dict[str, str], dry_run: bool, now_utc: datetime,
+        dev: StoredDevice | None = None, platform_id: str = "",
     ) -> DispatchDecision:
+        decision = DispatchDecision(
+            dedupe_key=dedupe_key, event_type=event_type, channel="token" if dev else "topic",
+            target=dev.token if dev else topic_name(platform_id), tone=dev.tone if dev else "spicy",
+            title=title, body=body, data=data, status="dry_run" if dry_run else "sent",
+        )
         if await self._is_deduped(dedupe_key):
-            return DispatchDecision(
-                dedupe_key=dedupe_key,
-                event_type=event_type,
-                channel="token",
-                target=dev.token,
-                tone=dev.tone,
-                title=title,
-                body=body,
-                status="suppressed_dedupe",
-                reason="already_dispatched",
-                data=data,
-            )
-
-        if is_in_quiet_hours(now_utc, dev.timezone, dev.quiet_start, dev.quiet_end):
-            return DispatchDecision(
-                dedupe_key=dedupe_key,
-                event_type=event_type,
-                channel="token",
-                target=dev.token,
-                tone=dev.tone,
-                title=title,
-                body=body,
-                status="suppressed_quiet_hours",
-                reason=f"quiet_hours:{dev.timezone}:{dev.quiet_start}-{dev.quiet_end}",
-                data=data,
-            )
-
-        _, midnight_utc, _ = local_day_bounds_utc(now_utc, dev.timezone)
-        sent_today = await self._repo.count_sent_since(dev.id, midnight_utc)
-        if sent_today >= dev.daily_cap:
-            return DispatchDecision(
-                dedupe_key=dedupe_key,
-                event_type=event_type,
-                channel="token",
-                target=dev.token,
-                tone=dev.tone,
-                title=title,
-                body=body,
-                status="suppressed_daily_cap",
-                reason=f"daily_cap:{sent_today}/{dev.daily_cap}",
-                data=data,
-            )
-
-        status: str = "dry_run" if dry_run else "sent"
-        if not dry_run:
-            try:
-                await self._sender.send_token(dev.token, title, body, data)
-            except Exception as exc:
-                log.warning("FCM token send failed: %r", exc)
-                return DispatchDecision(
-                    dedupe_key=dedupe_key,
-                    event_type=event_type,
-                    channel="token",
-                    target=dev.token,
-                    tone=dev.tone,
-                    title=title,
-                    body=body,
-                    status="failed",
-                    reason=str(exc),
-                    data=data,
-                )
+            return decision.model_copy(update={"status": "suppressed_dedupe", "reason": "already_dispatched"})
+        if dev:
+            if is_in_quiet_hours(now_utc, dev.timezone, dev.quiet_start, dev.quiet_end):
+                return decision.model_copy(update={"status": "suppressed_quiet_hours",
+                    "reason": f"quiet_hours:{dev.timezone}:{dev.quiet_start}-{dev.quiet_end}"})
+            _, midnight, _ = local_day_bounds_utc(now_utc, dev.timezone)
+            count = await self._repo.count_sent_since(dev.id, midnight)
+            if count >= dev.daily_cap:
+                return decision.model_copy(update={"status": "suppressed_daily_cap",
+                    "reason": f"daily_cap:{count}/{dev.daily_cap}"})
 
         inserted = await self._repo.record_log(
-            dedupe_key,
-            event_type,
-            "token",
-            {"title": title, "data": data},
-            device_token_id=dev.id,
-            user_id=dev.user_id,
-            sent_at=now_utc,
+            dedupe_key, event_type, decision.channel, {"title": title, "data": data},
+            device_token_id=dev.id if dev else None, user_id=dev.user_id if dev else None, sent_at=now_utc,
         )
         if not inserted:
-            return DispatchDecision(
-                dedupe_key=dedupe_key,
-                event_type=event_type,
-                channel="token",
-                target=dev.token,
-                tone=dev.tone,
-                title=title,
-                body=body,
-                status="suppressed_dedupe",
-                reason="concurrent_dedupe",
-                data=data,
-            )
+            return decision.model_copy(update={"status": "suppressed_dedupe", "reason": "concurrent_dedupe"})
+        if not dry_run:
+            send = self._sender.send_token if dev else self._sender.send_topic
+            try:
+                await send(decision.target, title, body, data)
+            except Exception:
+                await self._repo.release_log(dedupe_key)
+                return decision.model_copy(update={"status": "failed", "reason": "FCM send failed"})
         await self._mark_deduped(dedupe_key)
-        return DispatchDecision(
-            dedupe_key=dedupe_key,
-            event_type=event_type,
-            channel="token",
-            target=dev.token,
-            tone=dev.tone,
-            title=title,
-            body=body,
-            status=status,  # type: ignore[arg-type]
-            reason=None,
-            data=data,
-        )
+        return decision

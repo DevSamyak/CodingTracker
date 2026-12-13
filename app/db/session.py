@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, nullcontext
 from typing import AsyncIterator
 
 from sqlalchemy.ext.asyncio import (
@@ -33,6 +34,8 @@ class Database:
             kwargs["pool_pre_ping"] = True
             kwargs["pool_size"] = 5
             kwargs["max_overflow"] = 5
+        # In-memory SQLite shares one connection across all sessions.
+        self._guard = asyncio.Lock() if self.is_sqlite and url.endswith(":memory:") else nullcontext()
         self.engine: AsyncEngine = create_async_engine(url, **kwargs)
         self.session_factory: async_sessionmaker[AsyncSession] = async_sessionmaker(
             self.engine,
@@ -42,12 +45,8 @@ class Database:
 
     @asynccontextmanager
     async def session(self) -> AsyncIterator[AsyncSession]:
-        async with self.session_factory() as sess:
-            try:
-                yield sess
-            except Exception:
-                await sess.rollback()
-                raise
+        async with self._guard, self.session_factory() as sess:
+            yield sess
 
     async def dispose(self) -> None:
         await self.engine.dispose()

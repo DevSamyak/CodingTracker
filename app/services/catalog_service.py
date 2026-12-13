@@ -7,7 +7,7 @@ import math
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Protocol
 
-from ..db.repositories import CatalogRepository, InMemoryCatalogRepository
+from ..db.repositories import CatalogRepository
 from ..providers.base import HttpClient, utcnow
 from ..schemas.models import CatalogSyncResponse, ProblemCandidate
 
@@ -99,15 +99,15 @@ class CatalogService:
     def __init__(
         self,
         http: HttpClient,
-        repo: Optional[CatalogRepository | InMemoryCatalogRepository] = None,
+        repo: CatalogRepository,
         now_fn: Callable[[], datetime] = utcnow,
     ):
         self._http = http
-        self._repo: CatalogRepository | InMemoryCatalogRepository = repo or InMemoryCatalogRepository()
+        self._repo: CatalogRepository = repo
         self._now_fn = now_fn
 
     @property
-    def repo(self) -> CatalogRepository | InMemoryCatalogRepository:
+    def repo(self) -> CatalogRepository:
         return self._repo
 
     async def sync_catalog(self) -> CatalogSyncResponse:

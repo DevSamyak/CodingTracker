@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
+from ..db.repositories import load_profile, save_profile
+from ..db.session import Database
 from ..core.cache import CacheManager
-from ..core.errors import AppError, BadRequestError, NotFoundError, UpstreamError
+from ..core.errors import AppError, BadRequestError, NotFoundError
 from ..providers.base import PlatformProvider, utcnow, validate_handle
 from ..schemas.models import (
     BatchItem,
@@ -16,24 +17,6 @@ from ..schemas.models import (
     RatingPoint,
     UnifiedProfile,
 )
-
-log = logging.getLogger(__name__)
-
-
-def _serialize_profile(p: UnifiedProfile) -> dict:
-    return p.model_dump(mode="json")
-
-
-def _deserialize_profile(data: dict) -> UnifiedProfile:
-    return UnifiedProfile.model_validate(data)
-
-
-def _serialize_results(rows: List[ContestResult]) -> list:
-    return [r.model_dump(mode="json") for r in rows]
-
-
-def _deserialize_results(data: list) -> List[ContestResult]:
-    return [ContestResult.model_validate(item) for item in data]
 
 
 class ProfileService:
@@ -45,14 +28,14 @@ class ProfileService:
         history_ttl: float = 600,
         *,
         profile_hard_ttl: float = 86400,
-        history_hard_ttl: float = 21600,
+        db: Database | None = None,
     ):
         self._providers = providers
         self._cache = cache
         self._profile_ttl = profile_ttl
         self._profile_hard_ttl = max(profile_ttl, profile_hard_ttl)
         self._history_ttl = history_ttl
-        self._history_hard_ttl = max(history_ttl, history_hard_ttl)
+        self._db = db
 
     def _provider(self, platform: str) -> PlatformProvider:
         try:
@@ -65,50 +48,25 @@ class ProfileService:
         provider = self._provider(platform)
         key = f"profile:{platform}:{handle}"
 
-        async def fetch() -> UnifiedProfile:
-            p = await provider.profile(handle)
-            if p.synced_at is None:
-                p = p.model_copy(update={"synced_at": p.last_updated})
-            return p
-
+        cached = None if force else await self._cache.get(key)
+        if cached is not None:
+            return UnifiedProfile.model_validate(cached)
         try:
-            res = await self._cache.get_swr(
-                key,
-                soft_ttl=self._profile_ttl,
-                hard_ttl=self._profile_hard_ttl,
-                factory=fetch,
-                serializer=_serialize_profile,
-                deserializer=_deserialize_profile,
-                force=force,
-            )
-            if res.stale:
-                return res.value.model_copy(
-                    update={
-                        "is_stale": True,
-                        "stale": True,
-                        "synced_at": res.value.synced_at or res.value.last_updated,
-                    }
-                )
-            return res.value
-        except (UpstreamError, Exception) as exc:
-            if isinstance(exc, (BadRequestError, NotFoundError)):
-                raise
-            stale = await self._cache.get_stale(
-                key,
-                hard_ttl=self._profile_hard_ttl,
-                deserializer=_deserialize_profile,
-            )
-            if stale is not None:
-                log.warning("Serving stale cached profile for %s:%s after error: %r", platform, handle, exc)
-                return stale.value.model_copy(
-                    update={
-                        "is_stale": True,
-                        "stale": True,
-                        "synced_at": stale.value.synced_at or stale.value.last_updated,
-                        "degraded_providers": [platform],
-                    }
-                )
+            profile = await provider.profile(handle)
+        except (BadRequestError, NotFoundError):
             raise
+        except Exception:
+            if self._db:
+                fallback = await load_profile(self._db, key, self._profile_hard_ttl)
+                if fallback:
+                    return fallback.model_copy(update={"is_stale": True, "stale": True, "degraded_providers": [platform]})
+            raise
+        if profile.synced_at is None:
+            profile = profile.model_copy(update={"synced_at": profile.last_updated})
+        await self._cache.set(key, profile.model_dump(mode="json"), self._profile_ttl)
+        if self._db:
+            await save_profile(self._db, key, profile)
+        return profile
 
     async def batch(self, items: List[BatchItem], *, force: bool = False) -> List[BatchResult]:
         async def one(item: BatchItem) -> BatchResult:
@@ -158,15 +116,13 @@ class ProfileService:
     async def _results(self, platform: str, handle: str) -> List[ContestResult]:
         handle = validate_handle(handle)
         provider = self._provider(platform)
-        res = await self._cache.get_swr(
-            f"results:{platform}:{handle}",
-            soft_ttl=self._history_ttl,
-            hard_ttl=self._history_hard_ttl,
-            factory=lambda: provider.contest_results(handle),
-            serializer=_serialize_results,
-            deserializer=_deserialize_results,
-        )
-        return res.value
+        key = f"results:{platform}:{handle}"
+        cached = await self._cache.get(key)
+        if cached is not None:
+            return [ContestResult.model_validate(row) for row in cached]
+        rows = await provider.contest_results(handle)
+        await self._cache.set(key, [row.model_dump(mode="json") for row in rows], self._history_ttl)
+        return rows
 
     async def rating_history(self, platform: str, handle: str) -> List[RatingPoint]:
         return [
@@ -182,10 +138,9 @@ class ProfileService:
     async def activity(self, platform: str, handle: str, tz_offset_minutes: int, limit: int) -> Dict[str, int]:
         handle = validate_handle(handle)
         provider = self._provider(platform)
-        res = await self._cache.get_swr(
-            f"activity:{platform}:{handle}:{tz_offset_minutes}:{limit}",
-            soft_ttl=self._history_ttl,
-            hard_ttl=self._history_hard_ttl,
-            factory=lambda: provider.activity(handle, tz_offset_minutes, limit),
-        )
-        return res.value
+        key = f"activity:{platform}:{handle}:{tz_offset_minutes}:{limit}"
+        rows = await self._cache.get(key)
+        if rows is None:
+            rows = await provider.activity(handle, tz_offset_minutes, limit)
+            await self._cache.set(key, rows, self._history_ttl)
+        return rows

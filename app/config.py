@@ -10,13 +10,10 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", env_prefix="CPT_", extra="ignore")
 
-    clist_username: str = ""  # clist.by credentials — only needed for TopCoder
-    clist_api_key: str = ""
     cors_origins: List[str] = ["*"]
-    http_timeout_seconds: float = 20.0
+    http_timeout_seconds: float = 10.0
 
-    # Two-tier cache & SWR TTLs
-    l1_ttl_seconds: int = 60
+    # Redis TTLs and profile snapshot lifetime
     profile_ttl_seconds: int = 1800
     profile_soft_ttl_seconds: int = 1800
     profile_hard_ttl_seconds: int = 86400
@@ -24,12 +21,7 @@ class Settings(BaseSettings):
     contests_ttl_seconds: int = 900
     contests_soft_ttl_seconds: int = 900
     contests_near_soft_ttl_seconds: int = 300
-    contests_hard_ttl_seconds: int = 21600
     potd_ttl_seconds: int = 3600
-
-    # Circuit breaker & outbound rate limiting
-    circuit_failure_threshold: int = 5
-    circuit_open_seconds: int = 600
 
     # Cloud services (optional with graceful local fallbacks)
     database_url: str = Field(

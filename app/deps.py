@@ -6,7 +6,7 @@ from typing import Optional
 from fastapi import Request
 
 from .core.cache import CacheManager
-from .core.rate_limit import SlidingWindowRateLimiter
+from .core.rate_limit import RedisRateLimiter
 from .db.session import Database
 from .services.catalog_service import CatalogService
 from .services.coach_service import CoachService
@@ -26,7 +26,7 @@ class Services:
     coach: Optional[CoachService] = None
     cache: Optional[CacheManager] = None
     db: Optional[Database] = None
-    rate_limiter: Optional[SlidingWindowRateLimiter] = None
+    rate_limiter: Optional[RedisRateLimiter] = None
 
 
 def get_services(request: Request) -> Services:

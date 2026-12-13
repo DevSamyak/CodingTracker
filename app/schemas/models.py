@@ -8,7 +8,7 @@ from typing import Dict, List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
-PlatformId = Literal["codeforces", "leetcode", "codechef", "atcoder", "geeksforgeeks", "topcoder", "hackerrank"]
+PlatformId = Literal["codeforces", "leetcode", "codechef", "atcoder"]
 ContestPhase = Literal["upcoming", "running", "finished"]
 
 
@@ -113,7 +113,7 @@ class ActivityResponse(CamelModel):
 
 
 class Potd(CamelModel):
-    platform: Literal["leetcode", "geeksforgeeks"]
+    platform: Literal["leetcode"]
     title: str
     url: str
     difficulty: str  # Easy | Medium | Hard | Unknown | Click to Solve

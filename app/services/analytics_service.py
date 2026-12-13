@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from ..core.errors import BadRequestError, NotFoundError
-from ..db.repositories import CatalogRepository, InMemoryCatalogRepository
+from ..db.repositories import CatalogRepository
 from ..providers.base import HttpClient, validate_handle
 from ..providers.codeforces import BASE as CF_BASE
 from ..providers.leetcode import GRAPHQL as LC_GRAPHQL
@@ -494,7 +494,7 @@ class AnalyticsService:
         *,
         http: HttpClient,
         profiles: ProfileService,
-        catalog_repo: CatalogRepository | InMemoryCatalogRepository,
+        catalog_repo: CatalogRepository,
     ):
         self._http = http
         self._profiles = profiles

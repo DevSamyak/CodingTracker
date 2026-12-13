@@ -5,8 +5,8 @@ import logging
 from datetime import datetime, timezone
 from typing import Callable, Dict, Iterable, List, Optional
 
-from ..core.cache import CacheManager, CacheResult
-from ..core.errors import AppError
+from ..core.cache import CacheManager
+from ..core.errors import AppError, BadRequestError
 from ..db.repositories import ContestCacheRepository
 from ..providers.base import PlatformProvider, phase_for, utcnow
 from ..schemas.models import Contest, ContestsResponse, ProviderWarning
@@ -35,7 +35,6 @@ class ContestService:
         cache: CacheManager,
         ttl: float = 900,
         *,
-        hard_ttl: float = 21600,
         near_soft_ttl: float = 300,
         repo: Optional[ContestCacheRepository] = None,
         now_fn: Callable[[], datetime] = utcnow,
@@ -43,13 +42,12 @@ class ContestService:
         self._providers = providers
         self._cache = cache
         self._ttl = ttl
-        self._hard_ttl = max(ttl, hard_ttl)
         self._near_soft_ttl = near_soft_ttl
         self._repo = repo
         self._now_fn = now_fn
 
     def _dynamic_soft_ttl(self, contests: List[Contest]) -> float:
-        """Tighten soft TTL to 5m when any upcoming contest starts within 60 minutes."""
+        """Tighten TTL to 5m when any upcoming contest starts within 60 minutes."""
         now = self._now_fn()
         for c in contests:
             start = c.start_time if c.start_time.tzinfo else c.start_time.replace(tzinfo=timezone.utc)
@@ -58,7 +56,7 @@ class ContestService:
                 return min(self._ttl, self._near_soft_ttl)
         return self._ttl
 
-    async def _fetch_platform(self, pid: str, *, force: bool = False) -> CacheResult[List[Contest]]:
+    async def _fetch_platform(self, pid: str, *, force: bool = False) -> tuple[List[Contest], datetime]:
         key = f"contests:{pid}"
 
         async def fetch() -> List[Contest]:
@@ -67,7 +65,7 @@ class ContestService:
                 try:
                     delays = await self._repo.upsert_many(rows, synced_at=self._now_fn())
                     if delays:
-                        existing = await self._cache.get_value(f"contests:delays:{pid}", ttl=3600)
+                        existing = await self._cache.get(f"contests:delays:{pid}")
                         merged = list(existing) if isinstance(existing, list) else []
                         for d in delays:
                             merged.append(
@@ -77,30 +75,21 @@ class ContestService:
                                     "new_start": d.new_start.isoformat(),
                                 }
                             )
-                        await self._cache.set_value(f"contests:delays:{pid}", merged, ttl=3600)
+                        await self._cache.set(f"contests:delays:{pid}", merged, ttl_seconds=3600)
                 except Exception as exc:
                     log.warning("Failed persisting contests_cache for %s: %r", pid, exc)
             return rows
 
         try:
-            return await self._cache.get_swr(
-                key,
-                soft_ttl=self._ttl,
-                hard_ttl=self._hard_ttl,
-                factory=fetch,
-                serializer=_serialize_contests,
-                deserializer=_deserialize_contests,
-                dynamic_soft_ttl=self._dynamic_soft_ttl,
-                force=force,
-            )
+            cached = None if force else await self._cache.get(key)
+            if cached is not None:
+                return _deserialize_contests(cached["rows"]), datetime.fromisoformat(cached["synced"])
+            rows = await fetch()
+            synced = self._now_fn()
+            await self._cache.set(key, {"rows": _serialize_contests(rows), "synced": synced.isoformat()},
+                                  self._dynamic_soft_ttl(rows))
+            return rows, synced
         except Exception as exc:
-            stale = await self._cache.get_stale(
-                key,
-                hard_ttl=self._hard_ttl,
-                deserializer=_deserialize_contests,
-            )
-            if stale is not None:
-                raise _StaleFallbackError(exc, stale.value, stale.cached_at)
             if self._repo is not None:
                 try:
                     db_rows, synced_at = await self._repo.get_active_for_platform(pid, self._now_fn())
@@ -119,7 +108,10 @@ class ContestService:
         *,
         force: bool = False,
     ) -> ContestsResponse:
-        wanted: List[str] = [p for p in (platforms or CONTEST_PLATFORMS) if p in CONTEST_PLATFORMS]
+        wanted = list(dict.fromkeys(platforms or CONTEST_PLATFORMS))
+        for platform in wanted:
+            if platform not in CONTEST_PLATFORMS:
+                raise BadRequestError(f"Unsupported platform: {platform}")
         results = await asyncio.gather(*(self._fetch_platform(p, force=force) for p in wanted), return_exceptions=True)
 
         contests: List[Contest] = []
@@ -145,10 +137,7 @@ class ContestService:
                 warnings.append(ProviderWarning(platform_id=pid, message=msg))  # type: ignore[arg-type]
                 continue
             else:
-                rows = res.value
-                if res.stale:
-                    any_stale = True
-                sync_dt = datetime.fromtimestamp(res.cached_at, tz=timezone.utc)
+                rows, sync_dt = res
 
             if latest_sync is None or sync_dt > latest_sync:
                 latest_sync = sync_dt

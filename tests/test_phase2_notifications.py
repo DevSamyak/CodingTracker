@@ -21,7 +21,7 @@ from app.schemas.models import (
     UnifiedProfile,
 )
 from app.services.contest_service import ContestService
-from app.services.notification_copy import render_notification
+from app.services.notification_service import render_notification
 from app.services.notification_service import NotificationService, is_in_quiet_hours
 from app.services.profile_service import ProfileService
 
@@ -40,14 +40,8 @@ class _NotifStubProvider(PlatformProvider):
     async def upcoming_contests(self) -> List[Contest]:
         return list(self.contests)
 
-    async def activity(self, handle: str, tz_offset_minutes: int = 0, limit: int = 500) -> ActivityResponse:
-        days = self.activity_days.get(handle, {})
-        return ActivityResponse(
-            platform_id=self.platform_id,  # type: ignore[arg-type]
-            handle=handle,
-            days=days,
-            total=sum(days.values()),
-        )
+    async def activity(self, handle: str, tz_offset_minutes: int = 0, limit: int = 500) -> Dict[str, int]:
+        return self.activity_days.get(handle, {})
 
 
 def _make_contest(pid: str, ext_id: str, name: str, start: datetime) -> Contest:
@@ -78,7 +72,7 @@ def _make_profile(pid: str, handle: str, rating: int) -> UnifiedProfile:
 
 
 class Phase2NotificationTests(unittest.IsolatedAsyncioTestCase):
-    def test_copy_engine_renders_all_events_and_tones(self) -> None:
+    def test_templates_renders_all_events_and_tones(self) -> None:
         events: List[NotificationEventType] = [
             "contest_24h",
             "contest_1h_register",
@@ -92,7 +86,6 @@ class Phase2NotificationTests(unittest.IsolatedAsyncioTestCase):
                 title, body = render_notification(
                     ev,
                     tone,  # type: ignore[arg-type]
-                    seed=f"{ev}:{tone}",
                     platform_id="codeforces",
                     contest_name="Round #999",
                     minutes=10,
@@ -136,7 +129,7 @@ class Phase2NotificationTests(unittest.IsolatedAsyncioTestCase):
         db = Database("sqlite+aiosqlite:///:memory:")
         try:
             await bootstrap_schema(db.engine)
-            cache = CacheManager(l1_ttl=60)
+            cache = CacheManager()
             contest_repo = ContestCacheRepository(db)
             notif_repo = NotificationRepository(db)
             profiles_svc = ProfileService(providers, cache)
@@ -176,6 +169,18 @@ class Phase2NotificationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(delay_decisions), 1)
             self.assertEqual(delay_decisions[0].status, "dry_run")
             self.assertIn("+30m", delay_decisions[0].body)
+
+            from unittest.mock import AsyncMock
+            sender = AsyncMock()
+            sender.send_topic.side_effect = [OSError("offline"), "message-id"]
+            notif_svc._sender = sender
+            cf.contests = [_make_contest("codeforces", "103", "Round 103", now + timedelta(minutes=10))]
+            failed = await notif_svc.dispatch_alerts(now=now, force_dry_run=False)
+            self.assertIn("failed", [d.status for d in failed.decisions])
+            retry = await notif_svc.dispatch_alerts(now=now, force_dry_run=False)
+            self.assertEqual(retry.sent_count, 1)
+            self.assertEqual(sender.send_topic.await_count, 2)
+            self.assertEqual(sender.send_topic.await_args.args[3]["contestId"], "codeforces:103")
         finally:
             await db.dispose()
 
@@ -198,7 +203,7 @@ class Phase2NotificationTests(unittest.IsolatedAsyncioTestCase):
         db = Database("sqlite+aiosqlite:///:memory:")
         try:
             await bootstrap_schema(db.engine)
-            cache = CacheManager(l1_ttl=60)
+            cache = CacheManager()
             contest_repo = ContestCacheRepository(db)
             notif_repo = NotificationRepository(db)
             notif_svc = NotificationService(
