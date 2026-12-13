@@ -92,7 +92,7 @@ class CodeforcesProvider(PlatformProvider):
         info, rating, subs = await asyncio.gather(
             self._call("user.info", {"handles": handle}),
             self._safe("user.rating", {"handle": handle}),
-            self._safe("user.status", {"handle": handle, "from": 1, "count": 5000}),
+            self._safe("user.status", {"handle": handle, "from": 1}),
         )
         return parse_profile(self, info[0], rating, subs)
 

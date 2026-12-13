@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Protocol
 
@@ -93,6 +94,36 @@ def parse_atcoder_catalog(
             )
         )
     return out
+
+
+def verified_link(problem: ProblemCandidate) -> bool:
+    if not problem.name.strip():
+        return False
+    if problem.platform_id == "codeforces":
+        match = re.fullmatch(r"https://codeforces[.]com/(?:problemset/problem/([0-9]+)/|contest/([0-9]+)/problem/)([A-Za-z][A-Za-z0-9]*)", problem.url)
+        return bool(match and (match[1] or match[2]) + match[3] == problem.problem_id)
+    if problem.platform_id == "atcoder":
+        match = re.fullmatch(r"https://atcoder[.]jp/contests/[a-zA-Z0-9_-]+/tasks/([a-zA-Z0-9_-]+)", problem.url)
+        return bool(match and match[1] == problem.problem_id)
+    return False
+
+
+async def practice_pool(store: CatalogStore, platform: str, rating: int,
+                        tags: List[str], solved: set[str]) -> List[ProblemCandidate]:
+    low, high = (rating + 100, rating + 250) if rating > 0 else (800, 1100)
+    rows = await store.find_candidates(platform, min_rating=low, max_rating=high,
+                                       target_tags=tags[:3], exclude_ids=solved, limit=30)
+    seen = set(solved)
+    pool = []
+    for row in rows:
+        if (row.platform_id != platform or row.problem_id in seen or not row.rating
+                or not low <= row.rating <= high or not verified_link(row)):
+            continue
+        seen.add(row.problem_id)
+        pool.append(row)
+        if len(pool) == 10:
+            break
+    return pool
 
 
 class CatalogService:

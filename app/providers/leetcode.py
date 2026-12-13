@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Dict, List, Optional
 
 from ..core.errors import NotFoundError, UpstreamError
@@ -28,6 +29,9 @@ query userContestRankingInfo($username: String!) {
   userContestRankingHistory(username: $username) { attended rating ranking contest { title startTime } }
 }
 """
+RESULTS_QUERY = CONTEST_RANKING_QUERY.replace(
+    "attended rating ranking", "attended rating ranking problemsSolved totalProblems"
+)
 CALENDAR_QUERY = """
 query getUserCalendar($username: String!) {
   matchedUser(username: $username) { userCalendar { submissionCalendar } }
@@ -71,7 +75,11 @@ def parse_contest_results(history: List[Dict[str, Any]]) -> List[ContestResult]:
             continue
         contest = h.get("contest") or {}
         start = contest.get("startTime")
-        rows.append({"event": contest.get("title"), "date": from_epoch(start) if start else None,
+        title = contest.get("title") or ""
+        match = re.fullmatch(r"(biweekly|weekly) contest (\d+)", title.strip(), re.I)
+        slug = f"{match[1].lower()}-contest-{match[2]}" if match else None
+        rows.append({"event": title, "contest_id": slug,
+                     "solved_count": h.get("problemsSolved"), "total_problems": h.get("totalProblems"), "date": from_epoch(start) if start else None,
                      "place": h.get("ranking") or 0,
                      "new_rating": round(h["rating"]) if h.get("rating") else None})
     return with_deltas(rows)
@@ -141,7 +149,10 @@ class LeetCodeProvider(PlatformProvider):
         return parse_profile(self, user, ranking)
 
     async def contest_results(self, handle: str) -> List[ContestResult]:
-        data = await self._gql(CONTEST_RANKING_QUERY, {"username": handle})
+        try:
+            data = await self._gql(RESULTS_QUERY, {"username": handle})
+        except UpstreamError:
+            data = await self._gql(CONTEST_RANKING_QUERY, {"username": handle})
         return parse_contest_results(data.get("userContestRankingHistory") or [])
 
     async def activity(self, handle: str, tz_offset_minutes: int = 0, limit: int = 500) -> Dict[str, int]:

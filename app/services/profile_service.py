@@ -116,7 +116,7 @@ class ProfileService:
     async def _results(self, platform: str, handle: str) -> List[ContestResult]:
         handle = validate_handle(handle)
         provider = self._provider(platform)
-        key = f"results:{platform}:{handle}"
+        key = f"results:v2:{platform}:{handle}"
         cached = await self._cache.get(key)
         if cached is not None:
             return [ContestResult.model_validate(row) for row in cached]

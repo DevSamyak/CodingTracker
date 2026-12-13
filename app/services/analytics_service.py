@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import logging
+import re
+from collections import Counter, defaultdict
+from statistics import median
+from time import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -10,8 +14,8 @@ from ..core.errors import BadRequestError, NotFoundError
 from ..db.repositories import CatalogRepository
 from ..providers.base import HttpClient, validate_handle
 from ..providers.codeforces import BASE as CF_BASE
-from ..providers.leetcode import GRAPHQL as LC_GRAPHQL
 from ..schemas.models import (
+    CoachSignals,
     ContestAutopsyMetrics,
     ContestResult,
     PerformanceTrend,
@@ -19,8 +23,10 @@ from ..schemas.models import (
     ProblemAttemptBreakdown,
     ProblemCandidate,
     TopicBandStat,
+    TopicSummary,
 )
 from .profile_service import ProfileService
+from .catalog_service import practice_pool, verified_link
 
 log = logging.getLogger(__name__)
 
@@ -69,6 +75,89 @@ class _SubmissionItem:
     is_ac: bool
     timestamp_sec: int
     contest_id: Optional[str] = None
+    mode: str = ""  # Unknown participation must never count as practice.
+
+
+DAY = 86400
+TIER_TOPICS = {
+    "beginner": {"implementation", "math", "sortings", "sorting", "greedy"},
+    "intermediate": {"binary search", "two pointers", "prefix sums", "graphs", "dfs and similar", "bfs", "dp"},
+    "advanced": {"trees", "dp", "advanced dp", "constructive algorithms", "data structures", "segment trees"},
+}
+
+
+def compute_signals(submissions: List[_SubmissionItem], rating: int, now: int,
+                    rounds: Dict[str, Tuple[int, List[str]]]) -> CoachSignals:
+    """Compare known live and practice attempts. rounds maps IDs to end time and ordered problems."""
+    tier = "beginner" if rating < 1200 else "intermediate" if rating < 1600 else "advanced"
+    rows = sorted((s for s in submissions if 0 < s.timestamp_sec <= now), key=lambda s: s.timestamp_sec)
+    cutoff = now - 60 * DAY
+    recent = [s for s in rows if s.timestamp_sec >= cutoff]
+    ids = list(dict.fromkeys(s.contest_id for s in reversed(recent) if s.mode == "live" and s.contest_id))[:8]
+    low = len(recent) < 10 or len(ids) < 2
+    result = CoachSignals(
+        tier=tier, recent_submissions=len(recent), recent_contests=len(ids), low_data_mode=low,
+        reason=(f"Last 60 days: {len(recent)} submissions and {len(ids)} verified live contests. "
+                "We need 10 submissions and 2 contests to identify patterns.") if low else "",
+    )
+    if low:
+        return result
+
+    ratings = {"practice": {}, "live": {}}
+    attempts = Counter()
+    solved = set()
+    samples = defaultdict(lambda: [[], []])
+    problems = {}
+    for s in rows:
+        if s.mode == "live" and s.contest_id not in ids and s.timestamp_sec >= cutoff:
+            continue
+        if s.timestamp_sec >= cutoff:
+            if s.is_ac and s.rating and s.mode in ratings:
+                ratings[s.mode].setdefault(s.problem_id, s.rating)
+            attempts[s.problem_id] += 1
+            if attempts[s.problem_id] <= 2:
+                result.early_attempts += 1
+                result.early_wrong_answers += int(s.verdict in {"WRONG_ANSWER", "WA", "Wrong Answer"})
+        if s.is_ac:
+            solved.add(s.problem_id)
+        problems[s.problem_id] = s
+    result.timeouts = sum(s.verdict in {"TIME_LIMIT_EXCEEDED", "TLE", "Time Limit Exceeded"} for s in recent)
+    for pid, s in problems.items():
+        for tag in set(s.tags) & TIER_TOPICS[tier]:
+            samples[tag][int(s.timestamp_sec >= cutoff)].append(int(pid not in solved))
+    # Normalize each window independently so a long archive cannot drown out recent work.
+    for tag, (old, new) in samples.items():
+        if new and sum(new):
+            result.topic_scores[tag] = round(.75 * sum(new) / len(new) + .25 * sum(old) / max(1, len(old)), 3)
+    if ratings["practice"]:
+        result.practice_median = median(ratings["practice"].values())
+    if ratings["live"]:
+        result.contest_median = median(ratings["live"].values())
+    if (result.practice_median is not None and result.contest_median is not None
+            and result.practice_median - result.contest_median >= 150):
+        result.flags.append("contest_execution_gap")
+    if result.early_wrong_answers >= max(2, .3 * result.early_attempts):
+        result.flags.extend(["high_wa_rate", "edge_case_and_dry_run_issues"])
+    if result.timeouts >= max(2, .2 * len(recent)):
+        result.flags.append("complexity_estimation_issues")
+
+    for cid in ids:
+        if cid not in rounds:
+            continue
+        end, ordered = rounds[cid]
+        if end + 7 * DAY > now:
+            continue
+        live_solves = {s.problem_id for s in recent if s.contest_id == cid and s.mode == "live" and s.is_ac}
+        target = next((pid for pid in ordered if pid not in live_solves), None)
+        if target:
+            result.eligible_contests += 1
+            result.upsolved += int(any(s.problem_id == target and s.is_ac and end < s.timestamp_sec <= end + 7 * DAY
+                                       for s in recent))
+    if result.eligible_contests:
+        result.upsolving_ratio = round(result.upsolved / result.eligible_contests, 3)
+    if result.eligible_contests >= 2 and result.upsolved <= .1 * result.eligible_contests:
+        result.flags.append("low_upsolving")
+    return result
 
 
 @dataclass
@@ -76,24 +165,6 @@ class AutopsyResult:
     metrics: ContestAutopsyMetrics
     candidates: List[ProblemCandidate] = field(default_factory=list)
     candidate_reasons: Dict[str, str] = field(default_factory=dict)
-
-
-def _format_topic_label(tag: str) -> str:
-    special = {
-        "dp": "Dynamic Programming",
-        "dfs and similar": "DFS & Graphs",
-        "dsu": "Disjoint Set Union",
-        "fft": "FFT",
-        "bitmasks": "Bitmasks",
-        "binary search": "Binary Search",
-        "two pointers": "Two Pointers",
-        "data structures": "Data Structures",
-        "number theory": "Number Theory",
-    }
-    low = tag.strip().lower()
-    if low in special:
-        return special[low]
-    return low.replace("_", " ").title() if low else "Problem Solving"
 
 
 def _compute_contest_submission_stats(
@@ -165,7 +236,7 @@ def _build_performance_trend(
         prev_subs = [
             s
             for s in all_submissions
-            if s.contest_id is not None and s.contest_id.strip().lower() == prev_cid.lower()
+            if s.mode in {"", "live"} and s.contest_id and s.contest_id.strip().lower() == prev_cid.lower()
         ]
         if prev_subs:
             prev_solved, prev_wrongs = _compute_contest_submission_stats(prev_subs)
@@ -268,8 +339,6 @@ def compute_autopsy_metrics(
         subs_by_problem.setdefault(sub.problem_id, []).append(sub)
 
     start_sec = contest_start_sec
-    if start_sec is None and contest_submissions:
-        start_sec = min(s.timestamp_sec for s in contest_submissions)
 
     first_ac_sec: Optional[int] = None
     last_ac_sec: Optional[int] = None
@@ -407,6 +476,15 @@ def compute_autopsy_metrics(
         )
     ]
 
+    summaries = []
+    for tag, (attempted, solved, wrongs) in sorted(tag_totals.items()):
+        pct = 100 * solved / attempted
+        summaries.append(TopicSummary(
+            tag=tag, rating_band="all levels", attempted=attempted, solved=solved,
+            wrong_attempts=wrongs, accuracy_pct=round(pct, 1),
+            mastery="strong" if pct >= 70 else "medium" if pct >= 45 else "building",
+        ))
+
     weakest_tags = [
         tag
         for tag, vals in sorted(
@@ -434,58 +512,10 @@ def compute_autopsy_metrics(
         performance_trend=performance_trend,
         next_unsolved_upsolve_target=next_unsolved,
         weakest_tags=weakest_tags,
+        topic_summary=summaries,
         topic_accuracy_matrix=matrix[:20],
         problem_breakdown=breakdown,
     )
-
-
-def _build_candidate_reason(
-    cand: ProblemCandidate,
-    *,
-    is_contest_gap: bool,
-    metrics: ContestAutopsyMetrics,
-    failed_or_unsolved: List[ProblemAttemptBreakdown],
-) -> str:
-    topic = _format_topic_label(cand.tags[0]) if cand.tags else "Contest Pattern"
-    if is_contest_gap:
-        matched = next((p for p in failed_or_unsolved if p.problem_id == cand.problem_id), None)
-        parts: List[str] = []
-        if matched is not None and matched.wrong_submissions > 0:
-            noun = "WA" if matched.wrong_submissions == 1 else "WAs"
-            parts.append(f"Finish the one that got away ({matched.wrong_submissions} {noun})")
-        else:
-            parts.append("Missed in contest")
-        parts.append(topic)
-        if cand.rating:
-            parts.append(str(cand.rating))
-        return " • ".join(parts)
-
-    cand_tags = {t.lower() for t in cand.tags}
-    gap_prob = next(
-        (
-            p
-            for p in failed_or_unsolved
-            if any(t.lower() in cand_tags for t in p.tags)
-        ),
-        None,
-    )
-    lead = (
-        f"Targets Problem {gap_prob.index or gap_prob.problem_id} gap"
-        if gap_prob is not None
-        else "Weak-topic sprint"
-    )
-    parts = [lead, topic]
-    if cand.rating and metrics.user_rating > 0:
-        diff = cand.rating - metrics.user_rating
-        if diff > 0:
-            parts.append(f"+{diff} above your rating")
-        elif diff < 0:
-            parts.append(f"{diff} vs your rating")
-        else:
-            parts.append(f"{cand.rating} (at your rating)")
-    elif cand.rating:
-        parts.append(str(cand.rating))
-    return " • ".join(parts)
 
 
 class AnalyticsService:
@@ -500,6 +530,30 @@ class AnalyticsService:
         self._profiles = profiles
         self._catalog = catalog_repo
 
+    async def resolve_contest(self, platform: PlatformId, handle: str, key: str) -> str:
+        """Resolve legacy history selections before cache lookup. Bare CF numbers remain IDs."""
+        if platform == "leetcode" and key.isdigit():
+            return f"weekly-contest-{key}"
+        if not key.startswith(("history:", "event:", "#")):
+            return key
+        history = await self._profiles.contest_history(platform, validate_handle(handle), limit=100)
+        if key.startswith("#"):
+            if platform != "codeforces" or not key[1:].isdigit():
+                raise BadRequestError("Use # followed by the Codeforces round number.")
+            pattern = re.compile(r"\bround\s*#?\s*" + re.escape(key[1:]) + r"\b", re.I)
+            matches = [r for r in history if pattern.search(r.event)]
+        elif key.startswith("history:"):
+            matches = [r for r in history if r.date and str(int(r.date.timestamp())) == key[8:]]
+        else:
+            matches = [r for r in history if r.event == key[6:]]
+        if len(matches) != 1:
+            raise BadRequestError("Could not identify one contest. Select a specific round from history.")
+        if matches[0].contest_id:
+            return matches[0].contest_id
+        if platform == "leetcode":
+            return key
+        raise BadRequestError("Contest details are missing from the platform. Refresh your history.")
+
     async def build_autopsy(
         self,
         platform_id: PlatformId,
@@ -511,7 +565,7 @@ class AnalyticsService:
         if not clean_cid:
             raise BadRequestError("contest_id must not be empty")
 
-        user_rating = 1200
+        user_rating = 0
         try:
             prof = await self._profiles.profile(platform_id, clean_handle)
             if prof.rating > 0:
@@ -520,18 +574,17 @@ class AnalyticsService:
             pass
 
         solved_ids: Set[str] = set()
+        rounds: Dict[str, Tuple[int, List[str]]] = {}
         if platform_id == "codeforces":
             contest_name, start_sec, duration_min, specs, contest_subs, all_subs = (
                 await self._fetch_codeforces(clean_handle, clean_cid, solved_ids)
             )
         elif platform_id == "atcoder":
             contest_name, start_sec, duration_min, specs, contest_subs, all_subs = (
-                await self._fetch_atcoder(clean_handle, clean_cid, solved_ids)
+                await self._fetch_atcoder(clean_handle, clean_cid, solved_ids, rounds)
             )
         elif platform_id == "leetcode":
-            contest_name, start_sec, duration_min, specs, contest_subs, all_subs = (
-                await self._fetch_leetcode(clean_handle, clean_cid, solved_ids)
-            )
+            return await self._leetcode_round(clean_handle, clean_cid, user_rating)
         else:
             raise BadRequestError(f"Contest analysis is not supported for platform '{platform_id}'")
 
@@ -566,52 +619,56 @@ class AnalyticsService:
         if trend is not None:
             metrics = metrics.model_copy(update={"performance_trend": trend})
 
-        # Section 3: anchor catalog selection strictly to failed/unsolved contest topics & [rating-100, rating+200]
-        failed_or_unsolved = sorted(
-            [p for p in metrics.problem_breakdown if not p.solved],
-            key=lambda p: (0 if p.wrong_submissions > 0 else 1, p.index),
-        )
-        contest_weak_tags: List[str] = []
-        for p in failed_or_unsolved:
-            for tag in p.tags:
-                if tag not in contest_weak_tags:
-                    contest_weak_tags.append(tag)
-        target_tags = contest_weak_tags or metrics.weakest_tags
+        now = int(time())
+        if start_sec and duration_min and specs:
+            rounds[clean_cid] = (start_sec + duration_min * 60, [p.problem_id for p in specs])
+        if platform_id == "codeforces" and sum(s.timestamp_sec >= now - 60 * DAY for s in all_subs) >= 10:
+            await self._recent_rounds(all_subs, now, rounds)
+        signals = compute_signals(all_subs, user_rating, now, rounds)
+        metrics.signals = signals
+        metrics.weakest_tags = sorted(
+            (tag for tag, score in signals.topic_scores.items() if score > 0),
+            key=lambda tag: (-signals.topic_scores[tag], tag),
+        )[:3]
 
-        anchor_prob = next((p for p in failed_or_unsolved if p.rating and p.rating > 0), None)
-        anchor_rating = (
-            user_rating
-            if user_rating > 0
-            else (anchor_prob.rating if anchor_prob and anchor_prob.rating else 1200)
-        )
-        target_min = max(800, anchor_rating - 100)
-        target_max = anchor_rating + 200
-
-        candidates = await self._catalog.find_candidates(
-            platform_id,
-            min_rating=target_min,
-            max_rating=target_max,
-            target_tags=target_tags,
-            exclude_ids=solved_ids,
-            limit=5,
-        )
-        if metrics.next_unsolved_upsolve_target is not None:
-            next_up = metrics.next_unsolved_upsolve_target
-            filtered_rest = [c for c in candidates if c.url != next_up.url]
-            candidates = [next_up, *filtered_rest[:4]]
-
-        chosen = candidates[:5]
-        reasons: Dict[str, str] = {}
-        next_up_url = metrics.next_unsolved_upsolve_target.url if metrics.next_unsolved_upsolve_target else None
-        for c in chosen:
-            reasons[c.url] = _build_candidate_reason(
-                c,
-                is_contest_gap=(next_up_url is not None and c.url == next_up_url),
-                metrics=metrics,
-                failed_or_unsolved=failed_or_unsolved,
-            )
+        # The contest retry is separate from the rating-filtered practice pool.
+        retry = metrics.next_unsolved_upsolve_target
+        if retry and (retry.problem_id in solved_ids or not verified_link(retry)
+                      or (signals.tier == "beginner" and retry.rating and retry.rating > max(1100, user_rating + 250))):
+            metrics.next_unsolved_upsolve_target = retry = None
+        exclude = solved_ids | ({retry.problem_id} if retry else set())
+        chosen = await practice_pool(self._catalog, platform_id, user_rating, metrics.weakest_tags, exclude)
+        reasons = {}
+        if retry:
+            reasons[retry.url] = "Retry this unsolved contest problem before reading the editorial."
+        for candidate in chosen:
+            topic = next((tag for tag in metrics.weakest_tags if tag in candidate.tags), None)
+            if topic:
+                reasons[candidate.url] = f"Test your {topic} approach on a {candidate.rating}-rated problem."
+            else:
+                reasons[candidate.url] = f"Try this {candidate.rating}-rated task and check the largest input before submitting."
 
         return AutopsyResult(metrics=metrics, candidates=chosen, candidate_reasons=reasons)
+
+    async def _recent_rounds(self, rows: List[_SubmissionItem], now: int,
+                             rounds: Dict[str, Tuple[int, List[str]]]) -> None:
+        # Only request completed rounds with a full week of follow-up available.
+        ids = dict.fromkeys(s.contest_id for s in sorted(rows, key=lambda s: -s.timestamp_sec)
+                            if s.mode == "live" and now - 60 * DAY <= s.timestamp_sec <= now - 7 * DAY)
+        for cid in list(ids)[:5]:
+            if not cid or cid in rounds:
+                continue
+            try:
+                data = await self._http.get_json(f"{CF_BASE}/contest.standings", params={
+                    "contestId": int(cid), "from": 1, "count": 1,
+                })
+                body = data["result"]
+                contest = body["contest"]
+                if str(contest["id"]) == cid:
+                    end = contest["startTimeSeconds"] + contest["durationSeconds"]
+                    rounds[cid] = (end, [cid + p["index"] for p in body["problems"]])
+            except Exception:
+                log.debug("Skipping unavailable round %s", cid)
 
     async def _fetch_codeforces(
         self, handle: str, contest_id: str, solved_ids: Set[str]
@@ -630,7 +687,7 @@ class AnalyticsService:
 
         status_res = await self._http.get_json(
             f"{CF_BASE}/user.status",
-            params={"handle": handle, "from": 1, "count": 1000},
+            params={"handle": handle, "from": 1},
         )
         if status_res.get("status") != "OK":
             raise NotFoundError(f"Could not fetch Codeforces submissions for '{handle}'")
@@ -674,7 +731,7 @@ class AnalyticsService:
         contest_live_subs: List[_SubmissionItem] = []
         contest_all_subs: List[_SubmissionItem] = []
         all_subs: List[_SubmissionItem] = []
-        live_types = {"CONTESTANT", "OUT_OF_COMPETITION", "VIRTUAL"}
+        live_types = {"CONTESTANT", "OUT_OF_COMPETITION"}
         for s in raw_subs:
             prob = s.get("problem") or {}
             p_cid = prob.get("contestId")
@@ -698,18 +755,23 @@ class AnalyticsService:
                 is_ac=is_ac,
                 timestamp_sec=int(s.get("creationTimeSeconds") or 0),
                 contest_id=str(p_cid),
+                mode=("live" if participant_type in {"CONTESTANT", "OUT_OF_COMPETITION"}
+                      else "practice" if participant_type == "PRACTICE" else participant_type.lower()),
             )
             all_subs.append(item)
             if str(p_cid) == str(cid_num):
-                contest_all_subs.append(item)
+                if not participant_type:
+                    contest_all_subs.append(item)
                 if participant_type in live_types:
                     contest_live_subs.append(item)
 
+        if not specs and not contest_live_subs and not contest_all_subs:
+            raise NotFoundError("No contest or live submissions found for this ID")
         contest_subs = contest_live_subs if contest_live_subs else contest_all_subs
         return contest_name, start_sec, duration_min, specs, contest_subs, all_subs
 
     async def _fetch_atcoder(
-        self, handle: str, contest_id: str, solved_ids: Set[str]
+        self, handle: str, contest_id: str, solved_ids: Set[str], rounds: Dict[str, Tuple[int, List[str]]]
     ) -> Tuple[
         str,
         Optional[int],
@@ -718,18 +780,39 @@ class AnalyticsService:
         List[_SubmissionItem],
         List[_SubmissionItem],
     ]:
-        raw_subs = await self._http.get_json(
-            ATCODER_SUBMISSIONS_URL,
-            params={"user": handle, "from_second": 0},
-        )
-        if not isinstance(raw_subs, list):
-            raw_subs = []
+        raw_subs = []
+        cursor = 0
+        while True:
+            page = await self._http.get_json(ATCODER_SUBMISSIONS_URL, params={"user": handle, "from_second": cursor})
+            if not isinstance(page, list):
+                raise NotFoundError("AtCoder submission history unavailable")
+            raw_subs.extend(page)
+            if len(page) < 500:
+                break
+            next_cursor = max(s["epoch_second"] for s in page) + 1
+            if next_cursor <= cursor:
+                raise NotFoundError("Incomplete AtCoder submission history")
+            cursor = next_cursor
+
+        windows = {}
+        try:
+            contests = await self._http.get_json("https://kenkoooo.com/atcoder/resources/contests.json")
+            for contest in contests:
+                start = contest["start_epoch_second"]
+                windows[contest["id"]] = (start, start + contest["duration_second"])
+        except Exception:
+            log.debug("AtCoder contest timings unavailable")
 
         specs: List[_ProblemSpec] = []
         try:
             all_probs = await self._http.get_json(ATCODER_PROBLEMS_URL)
             if isinstance(all_probs, list):
-                for p in all_probs:
+                cutoff = time() - 60 * DAY
+                active = {s.get("contest_id") for s in raw_subs if s.get("epoch_second", 0) >= cutoff}
+                for p in sorted(all_probs, key=lambda row: str(row.get("problem_index") or row.get("id"))):
+                    cid = p.get("contest_id")
+                    if cid in active and cid in windows and p.get("id"):
+                        rounds.setdefault(cid, (windows[cid][1], []))[1].append(p["id"])
                     if p.get("contest_id") == contest_id:
                         pid = str(p.get("id") or "")
                         idx = str(p.get("problem_index") or pid.rsplit("_", 1)[-1].upper())
@@ -757,6 +840,9 @@ class AnalyticsService:
             is_ac = verdict == "AC"
             if is_ac:
                 solved_ids.add(pid)
+            stamp = int(s.get("epoch_second") or 0)
+            window = windows.get(p_cid)
+            mode = ("live" if window[0] <= stamp < window[1] else "practice") if window else ""
             item = _SubmissionItem(
                 problem_id=pid,
                 index=pid.rsplit("_", 1)[-1].upper(),
@@ -766,62 +852,32 @@ class AnalyticsService:
                 url=f"https://atcoder.jp/contests/{p_cid}/tasks/{pid}",
                 verdict=verdict,
                 is_ac=is_ac,
-                timestamp_sec=int(s.get("epoch_second") or 0),
+                timestamp_sec=stamp, mode=mode,
                 contest_id=p_cid,
             )
             all_subs.append(item)
-            if p_cid == contest_id:
+            if p_cid == contest_id and mode == "live":
                 contest_subs.append(item)
 
-        return f"AtCoder {contest_id.upper()}", None, None, specs, contest_subs, all_subs
+        if contest_id not in windows:
+            raise NotFoundError("Cannot verify the dates of this AtCoder contest")
+        start, end = windows[contest_id]
+        return f"AtCoder {contest_id.upper()}", start, (end-start)//60, specs, contest_subs, all_subs
 
-    async def _fetch_leetcode(
-        self, handle: str, contest_id: str, solved_ids: Set[str]
-    ) -> Tuple[
-        str,
-        Optional[int],
-        Optional[int],
-        List[_ProblemSpec],
-        List[_SubmissionItem],
-        List[_SubmissionItem],
-    ]:
-        query = """
-        query recentSubs($username: String!, $limit: Int!) {
-          recentSubmissionList(username: $username, limit: $limit) {
-            title
-            titleSlug
-            statusDisplay
-            timestamp
-          }
-        }
-        """
-        data = await self._http.post_json(
-            LC_GRAPHQL,
-            json={"query": query, "variables": {"username": handle, "limit": 40}},
-            headers={"Referer": "https://leetcode.com"},
+    async def _leetcode_round(self, handle: str, cid: str, rating: int) -> AutopsyResult:
+        # Recent submissions mix practice and contests. Only use the attended round.
+        history = await self._profiles.contest_history("leetcode", handle, limit=10000)
+        matches = [r for r in history if r.contest_id == cid or cid == f"event:{r.event}"
+                   or (r.date and cid == f"history:{int(r.date.timestamp())}")]
+        if len(matches) != 1:
+            raise BadRequestError("No matching LeetCode round for this handle. Check weekly or biweekly.")
+        result = matches[0]
+        signals = compute_signals([], rating, int(time()), {})
+        signals.recent_contests = sum(bool(r.date and r.date.timestamp() >= time() - 60 * DAY) for r in history)
+        signals.reason = "LeetCode reports round results without individual submission verdicts."
+        metrics = ContestAutopsyMetrics(
+            platform_id="leetcode", handle=handle, contest_id=cid, contest_name=result.event,
+            contest_result=result, user_rating=rating, signals=signals,
+            solved_count=result.solved_count or 0, total_problems=result.total_problems or 0,
         )
-        rows = (data.get("data") or {}).get("recentSubmissionList") or []
-        subs: List[_SubmissionItem] = []
-        for idx, row in enumerate(rows):
-            slug = str(row.get("titleSlug") or "")
-            if not slug:
-                continue
-            status = str(row.get("statusDisplay") or "Unknown")
-            is_ac = status == "Accepted"
-            if is_ac:
-                solved_ids.add(slug)
-            subs.append(
-                _SubmissionItem(
-                    problem_id=slug,
-                    index=str(idx + 1),
-                    name=str(row.get("title") or slug),
-                    rating=None,
-                    tags=[],
-                    url=f"https://leetcode.com/problems/{slug}/",
-                    verdict=status,
-                    is_ac=is_ac,
-                    timestamp_sec=int(row.get("timestamp") or 0),
-                    contest_id=contest_id,
-                )
-            )
-        return f"LeetCode {contest_id}", None, None, [], subs[:4], subs
+        return AutopsyResult(metrics=metrics)

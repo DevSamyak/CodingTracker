@@ -85,6 +85,8 @@ class ContestResult(CamelModel):
     place: int = 0
     rating_change: Optional[int] = None
     new_rating: Optional[int] = None
+    solved_count: Optional[int] = None
+    total_problems: Optional[int] = None
 
 
 class RatingPoint(CamelModel):
@@ -300,7 +302,31 @@ class PerformanceTrend(CamelModel):
     summary: str = ""
 
 
+class TopicSummary(TopicBandStat):
+    mastery: Literal["strong", "medium", "building"]
+
+
+class CoachSignals(CamelModel):
+    tier: str
+    recent_submissions: int
+    recent_contests: int
+    low_data_mode: bool
+    reason: str = ""
+    practice_median: Optional[float] = None
+    contest_median: Optional[float] = None
+    early_wrong_answers: int = 0
+    early_attempts: int = 0
+    timeouts: int = 0
+    upsolved: int = 0
+    eligible_contests: int = 0
+    upsolving_ratio: Optional[float] = None
+    flags: List[str] = Field(default_factory=list)
+    topic_scores: dict[str, float] = Field(default_factory=dict)
+
+
 class ContestAutopsyMetrics(CamelModel):
+    contest_result: Optional[ContestResult] = None
+    signals: Optional[CoachSignals] = None
     platform_id: PlatformId
     handle: str
     contest_id: str
@@ -318,6 +344,7 @@ class ContestAutopsyMetrics(CamelModel):
     performance_trend: Optional[PerformanceTrend] = None
     next_unsolved_upsolve_target: Optional[ProblemCandidate] = None
     weakest_tags: List[str] = Field(default_factory=list)
+    topic_summary: List[TopicSummary] = Field(default_factory=list)
     topic_accuracy_matrix: List[TopicBandStat] = Field(default_factory=list)
     problem_breakdown: List[ProblemAttemptBreakdown] = Field(default_factory=list)
 
@@ -325,7 +352,7 @@ class ContestAutopsyMetrics(CamelModel):
 class CoachContestReviewRequest(CamelModel):
     platform_id: PlatformId
     handle: str = Field(min_length=1, max_length=64)
-    contest_id: str = Field(min_length=1, max_length=64)
+    contest_id: str = Field(min_length=1, max_length=256)
     force_regenerate: bool = False
 
 

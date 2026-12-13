@@ -129,7 +129,7 @@ class CodeChefProvider(PlatformProvider):
         return self.make_profile(
             d["handle"], display_name=d["name"], avatar=d["avatar"], rating=d["rating"],
             max_rating=d["max_rating"], rank=d["rank"], global_rank=d["global_rank"],
-            problems_solved=d["problems_solved"], total_submissions=d["problems_solved"],  # fallback like Krono
+            problems_solved=d["problems_solved"], total_submissions=0,  # Public profile does not expose submission totals.
             total_contests=d["total_contests"])
 
     async def contest_results(self, handle: str) -> List[ContestResult]:

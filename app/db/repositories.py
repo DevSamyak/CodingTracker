@@ -321,7 +321,7 @@ class CatalogRepository:
     ) -> List[ProblemCandidate]:
         stmt = select(ProblemCatalog).where(
             ProblemCatalog.platform_id == platform_id,
-            ProblemCatalog.rating.is_(None) | ProblemCatalog.rating.between(min_rating - 250, max_rating + 250),
+            ProblemCatalog.rating.between(min_rating, max_rating),
         )
         wanted = {tag.lower() for tag in target_tags}
         mid = (min_rating + max_rating) / 2
@@ -330,7 +330,7 @@ class CatalogRepository:
             overlap = sum(tag.lower() in wanted for tag in problem.tags)
             return -overlap, abs((problem.rating or mid) - mid), problem.problem_id
 
-        strict, relaxed = [], []
+        strict = []
         async with self._db.session() as sess:
             for row in await sess.scalars(stmt):
                 if row.problem_id in exclude_ids:
@@ -339,14 +339,8 @@ class CatalogRepository:
                     platform_id=row.platform_id, problem_id=row.problem_id, name=row.name, rating=row.rating,
                     tags=_string_list(row.tags_json), url=row.url,
                 )
-                if row.rating is not None and min_rating <= row.rating <= max_rating:
-                    strict.append(candidate)
-                else:
-                    relaxed.append(candidate)
-        chosen = sorted(strict, key=score)[:limit]
-        if len(chosen) < min(3, limit):
-            chosen.extend(sorted(relaxed, key=score)[:limit - len(chosen)])
-        return chosen
+                strict.append(candidate)
+        return sorted(strict, key=score)[:limit]
 
 
 class AIReportRepository:

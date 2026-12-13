@@ -404,7 +404,8 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
             failover_report = await failover_coach.contest_review(
                 platform_id="codeforces",
                 handle="alice",
-                contest_id="2001",
+                contest_id="2000",
+                force_regenerate=True,
             )
             self.assertEqual(primary_calls, 1)
             self.assertEqual(groq_calls, 1)
@@ -457,6 +458,8 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
                     body = review_res.json()
                     self.assertEqual(body["provider"], "deterministic")
                     self.assertEqual(body["analysisVersion"], 2)
+                    self.assertTrue(body["metrics"]["signals"]["lowDataMode"])
+                    self.assertIn("10 submissions", body["rankCostAnalysis"])
                     self.assertEqual(body["metrics"]["totalPenaltyMinutesLost"], 80)
                     self.assertEqual(body["metrics"]["attemptedCount"], 3)
                     self.assertAlmostEqual(body["metrics"]["solveAccuracyPct"], 33.3, places=1)
@@ -623,3 +626,171 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotEqual(regenerated.headline, "OLD STALE V1")
         finally:
             await db.dispose()
+
+
+def test_recent_diagnostics_and_upsolve_window():
+    from app.services.analytics_service import DAY, _SubmissionItem, compute_signals
+    now = 100 * DAY
+    rows = [
+        _SubmissionItem(str(i), "A", "A", 1350 if i < 8 else 1650, ["dp"], "",
+                        "WRONG_ANSWER" if i < 5 else "OK", i >= 5, now - 10 * DAY,
+                        str(i % 2), "live" if i < 8 else "practice")
+        for i in range(12)
+    ]
+    rounds = {"0": (now - 9 * DAY, ["6", "B"]), "1": (now - 9 * DAY, ["5", "C"])}
+    signals = compute_signals(rows, 1450, now, rounds)
+    assert {"contest_execution_gap", "high_wa_rate", "low_upsolving"} <= set(signals.flags)
+    assert signals.eligible_contests == 2
+    assert compute_signals(rows[:2], 1450, now, rounds).low_data_mode
+    rows[-1].problem_id = "B"
+    rows[-1].timestamp_sec = now - 5 * DAY
+    assert compute_signals(rows, 1450, now, rounds).upsolved == 1
+
+
+def test_strict_pool_excludes_solved_out_of_band_and_unverified():
+    import asyncio
+    from unittest.mock import AsyncMock
+    from app.services.catalog_service import parse_codeforces_catalog, practice_pool
+    rows = parse_codeforces_catalog({"status": "OK", "result": {"problems": [
+        {"contestId": i, "index": "A", "name": "Task", "rating": rating}
+        for i, rating in enumerate([1099, 1100, 1150, 1200, 1250, 1251])
+    ]}})
+    rows[3].url = "https://evil.example.com/3/A"
+    store = AsyncMock()
+    store.find_candidates.return_value = rows
+    pool = asyncio.run(practice_pool(store, "codeforces", 1000, ["math"], {"2A"}))
+    assert [p.problem_id for p in pool] == ["1A", "4A"]
+
+
+def _persona(rating, tags, count=12):
+    from app.services.analytics_service import DAY, _SubmissionItem, compute_signals
+    now = 100 * DAY
+    rows = [
+        _SubmissionItem(str(i), "A", "Task", 1350 if i < 8 else 1650, tags, "",
+                        "WRONG_ANSWER" if i < 5 else "OK", i >= 5, now - DAY,
+                        str(i % 2), "live" if count >= 10 and i < 8 else "practice")
+        for i in range(count)
+    ]
+    return compute_signals(rows, rating, now, {})
+
+
+def _practice_ratings(rating):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from app.services.catalog_service import parse_codeforces_catalog, practice_pool
+    store = AsyncMock()
+    store.find_candidates.return_value = parse_codeforces_catalog({"status": "OK", "result": {"problems": [
+        {"contestId": i, "index": "A", "name": "Task", "rating": rating + i}
+        for i in range(50, 301, 10)
+    ]}})
+    pool = asyncio.run(practice_pool(store, "codeforces", rating, [], set()))
+    assert len(pool) == 10
+    return [p.rating for p in pool]
+
+
+def test_beginner_persona():
+    signals = _persona(1000, ["math", "advanced dp", "segment trees"])
+    assert signals.tier == "beginner" and set(signals.topic_scores) == {"math"}
+    assert all(1100 <= r <= 1250 for r in _practice_ratings(1000))
+
+
+def test_intermediate_persona():
+    signals = _persona(1450, ["binary search", "math"])
+    assert signals.tier == "intermediate"
+    assert (signals.practice_median, signals.contest_median) == (1650, 1350)
+    assert {"high_wa_rate", "contest_execution_gap"} <= set(signals.flags)
+
+
+def test_advanced_persona():
+    signals = _persona(1900, ["trees", "advanced dp", "math"])
+    assert signals.tier == "advanced" and set(signals.topic_scores) == {"trees", "advanced dp"}
+    assert all(2000 <= r <= 2150 for r in _practice_ratings(1900))
+
+
+def test_inactive_persona_and_prompt():
+    from app.schemas.models import ContestAutopsyMetrics
+    from app.services.analytics_service import AutopsyResult
+    from app.services.coach_service import build_anonymized_prompt, sanitize_llm_draft
+    signals = _persona(0, ["dp"], count=2)
+    assert signals.low_data_mode and not signals.flags and not signals.topic_scores
+    metrics = ContestAutopsyMetrics(platform_id="codeforces", handle="alice", contest_id="42",
+                                    contest_name="Round", signals=signals)
+    result = AutopsyResult(metrics)
+    prompt = build_anonymized_prompt(result)
+    assert "Evidence first" in prompt and "Keep practicing" in prompt and "alice" not in prompt
+    safe = sanitize_llm_draft(_hallucinated_draft(), result)
+    assert "2 submissions and 0 verified live contests" in safe.rank_cost_analysis
+    assert "10–15" in safe.seven_day_micro_plan[1]
+    assert not safe.recommended_problems and "evil.example" not in safe.model_dump_json()
+
+
+def test_recent_timeouts_and_weighted_topics():
+    from app.services.analytics_service import DAY, _SubmissionItem, compute_signals
+    now = 100 * DAY
+    rows = [
+        _SubmissionItem(str(i), "A", "Task", 1150, ["math"], "",
+                        "TLE" if i < 3 else "OK", i >= 3, now - DAY,
+                        str(i % 2), "live")
+        for i in range(10)
+    ]
+    rows.append(_SubmissionItem("old", "A", "Task", 1150, ["math"], "", "WA", False, DAY))
+    signals = compute_signals(rows, 1050, now, {})
+    assert signals.topic_scores == {"math": .475}
+    assert signals.timeouts == 3 and "complexity_estimation_issues" in signals.flags
+    assert "high_wa_rate" not in signals.flags
+    assert signals.upsolving_ratio is None
+
+
+def test_topic_summary_combines_bands_and_deduplicates_resubmissions():
+    from app.services.analytics_service import _SubmissionItem, compute_autopsy_metrics
+    rows = [
+        _SubmissionItem(pid, pid, pid, rating, ["math"], "", verdict, verdict == "OK", i + 1)
+        for i, (pid, rating, verdict) in enumerate([("A", 800, "WA"), ("A", 800, "OK"), ("B", 1800, "WA")])
+    ]
+    metrics = compute_autopsy_metrics(platform_id="codeforces", handle="alice", contest_id="1",
+                                      contest_name="Round", user_rating=1050, contest_start_sec=1,
+                                      contest_problems=[], contest_submissions=rows)
+    summary, = metrics.topic_summary
+    assert (summary.solved, summary.attempted, summary.accuracy_pct, summary.mastery) == (1, 2, 50, "medium")
+
+
+class RoundSelectionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_legacy_history_and_round_numbers_use_provider_id(self):
+        from unittest.mock import AsyncMock
+        from app.schemas.models import ContestResult
+        profiles = AsyncMock()
+        analytics = AnalyticsService(http=AsyncMock(), profiles=profiles, catalog_repo=AsyncMock())
+        profiles.contest_history.return_value = [
+            ContestResult(event="Codeforces Round #965 (Div. 2)", contest_id="1998",
+                          date=datetime.fromtimestamp(1700000000, timezone.utc)),
+            ContestResult(event="Codeforces Round #966 (Div. 2)", contest_id="2000"),
+        ]
+        for key in ["#965", "history:1700000000", "event:Codeforces Round #965 (Div. 2)", "1998"]:
+            self.assertEqual(await analytics.resolve_contest("codeforces", "alice", key), "1998")
+        self.assertEqual(await analytics.resolve_contest("codeforces", "alice", "#966"), "2000")
+        profiles.contest_history.return_value = [ContestResult(event="Special round", contest_id="abc333")]
+        self.assertEqual(await analytics.resolve_contest("atcoder", "alice", "event:Special round"), "abc333")
+
+    async def test_leetcode_uses_only_selected_attended_round(self):
+        from unittest.mock import AsyncMock
+        from app.providers.leetcode import parse_contest_results
+        from app.core.errors import BadRequestError
+        profiles = AsyncMock()
+        profiles.contest_history.return_value = parse_contest_results([
+            {"attended": True, "rating": 1500, "ranking": 440, "problemsSolved": 1, "totalProblems": 4,
+             "contest": {"title": "Weekly Contest 77", "startTime": 1700000000}},
+            {"attended": True, "rating": 1550, "ranking": 80, "problemsSolved": 3, "totalProblems": 4,
+             "contest": {"title": "Biweekly Contest 77", "startTime": 1700200000}},
+        ])
+        http = AsyncMock()
+        analytics = AnalyticsService(http=http, profiles=profiles, catalog_repo=AsyncMock())
+        repo = AsyncMock()
+        repo.get.return_value = None
+        coach = CoachService(analytics=analytics, report_repo=repo)
+        report = await coach.contest_review(platform_id="leetcode", handle="alice", contest_id="biweekly-contest-77")
+        result = report.model_dump(by_alias=True)["metrics"]["contestResult"]
+        self.assertEqual((result["place"], result["ratingChange"], result["solvedCount"]), (80, 50, 3))
+        self.assertEqual(report.metrics.contest_name, "Biweekly Contest 77")
+        http.post_json.assert_not_awaited()
+        with self.assertRaises(BadRequestError):
+            await coach.contest_review(platform_id="leetcode", handle="alice", contest_id="weekly-contest-88")
