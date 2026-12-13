@@ -45,7 +45,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     // Wake a sleeping free-tier backend while the cached UI is already on screen.
     ref.read(apiProvider).warmUp();
     ref.read(profilesProvider.notifier).refresh();
-    ref.read(contestsProvider.notifier).load();
+    ref.read(contestsProvider.notifier).sync();
     ref.read(potdProvider.notifier).refresh();
     // Cached profiles never trigger the listener below, so sync the streak once here.
     final cached = ref.read(profilesProvider).profiles;
@@ -135,7 +135,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       'OVERVIEW',
                       style: AppText.ui(
                         size: 10,
-                        weight: FontWeight.w900,
+                        weight: FontWeight.w700,
                         letterSpacing: 0.8,
                         color: pal.onSurfaceVariant,
                       ),
@@ -187,7 +187,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                 formatHeaderDate(now),
                                 style: AppText.ui(
                                   size: 10,
-                                  weight: FontWeight.w900,
+                                  weight: FontWeight.w700,
                                   letterSpacing: 0.8,
                                   color: pal.onSurfaceVariant,
                                 ),
@@ -259,7 +259,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                         'Reorder',
                                         style: AppText.ui(
                                           size: 11,
-                                          weight: FontWeight.w800,
+                                          weight: FontWeight.w700,
                                           color: pal.onSurfaceVariant,
                                         ),
                                       ),
@@ -304,7 +304,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                     'Connect a Profile',
                                     style: AppText.ui(
                                       size: 16,
-                                      weight: FontWeight.w900,
+                                      weight: FontWeight.w700,
                                       color: pal.onSurface,
                                     ),
                                   ),
@@ -355,7 +355,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                   'Full Calendar',
                                   style: AppText.ui(
                                     size: 11,
-                                    weight: FontWeight.w800,
+                                    weight: FontWeight.w700,
                                     color: pal.onSurfaceVariant,
                                   ),
                                 ),
@@ -392,7 +392,7 @@ class _Logo extends StatelessWidget {
       'Codly',
       style: AppText.ui(
         size: 34,
-        weight: FontWeight.w900,
+        weight: FontWeight.w700,
         letterSpacing: -1,
         color: context.pal.onSurface,
       ),
@@ -432,7 +432,7 @@ class _LiveBanner extends StatelessWidget {
                     '$count ${count == 1 ? "CONTEST" : "CONTESTS"} ACTIVE NOW',
                     style: AppText.ui(
                       size: 11,
-                      weight: FontWeight.w900,
+                      weight: FontWeight.w700,
                       letterSpacing: 0.5,
                       color: red,
                     ),
@@ -444,7 +444,7 @@ class _LiveBanner extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: AppText.ui(
                       size: 13,
-                      weight: FontWeight.w800,
+                      weight: FontWeight.w700,
                       color: red,
                     ),
                   ),
@@ -465,12 +465,12 @@ class _LiveBanner extends StatelessWidget {
                     'Join',
                     style: AppText.ui(
                       size: 11,
-                      weight: FontWeight.w900,
+                      weight: FontWeight.w700,
                       color: Colors.white,
                     ),
                   ),
                   const SizedBox(width: 3),
-                  Icon(Icons.arrow_forward_rounded, size: 12, color: Colors.white),
+                  const Icon(Icons.arrow_forward_rounded, size: 12, color: Colors.white),
                 ],
               ),
             ),

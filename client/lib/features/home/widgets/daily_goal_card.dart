@@ -3,7 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_palette.dart';
 import '../../../core/theme/app_text.dart';
-import '../../../core/utils/haptics.dart';
 import '../../../core/widgets/dialog_shell.dart';
 import '../../../core/widgets/k_widgets.dart';
 import '../../../core/widgets/scale_pressable.dart';
@@ -164,13 +163,13 @@ class DailyGoalCard extends ConsumerWidget {
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.check_circle_rounded, size: 14, color: green),
+                      const Icon(Icons.check_circle_rounded, size: 14, color: green),
                       const SizedBox(width: 3),
                       Text(
                         'Goal Met!',
                         style: AppText.ui(
                           size: 11,
-                          weight: FontWeight.w800,
+                          weight: FontWeight.w700,
                           color: green,
                         ),
                       ),
@@ -276,7 +275,7 @@ class DailyGoalCard extends ConsumerWidget {
                   'Set Daily Practice Target',
                   style: AppText.ui(
                     size: 17,
-                    weight: FontWeight.w800,
+                    weight: FontWeight.w700,
                     color: pal.onSurface,
                   ),
                 ),

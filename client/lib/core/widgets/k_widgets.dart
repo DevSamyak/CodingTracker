@@ -66,7 +66,7 @@ class SectionHeading extends StatelessWidget {
       text.toUpperCase(),
       style: AppText.ui(
         size: 11,
-        weight: FontWeight.w900,
+        weight: FontWeight.w700,
         letterSpacing: 1.2,
         color: context.pal.onSurfaceVariant,
       ),
@@ -177,7 +177,7 @@ class AccentPillButton extends StatelessWidget {
               label,
               style: AppText.ui(
                 size: fontSize,
-                weight: FontWeight.w800,
+                weight: FontWeight.w700,
                 color: pal.onAccent,
               ),
             ),

@@ -77,32 +77,39 @@ class _ResumeSyncState extends ConsumerState<_ResumeSync>
 
   Future<void> _initPush() async {
     try {
-      final settings = ref.read(settingsProvider);
-      final profiles = ref.read(profilesProvider).profiles;
-      final rivals = ref.read(rivalsProvider).rivals;
-      final streak = ref.read(streakProvider);
       await ref.read(fcmBridgeProvider).start(
-            onNavigate: (route) => ref.read(routerProvider).go(route),
-            initialPlatforms: settings.alertPlatforms,
-            notificationsEnabled: settings.notificationsEnabled,
-            tone: settings.alertTone.name,
-            quietStart: settings.quietHoursEnabled ? settings.quietStart : null,
-            quietEnd: settings.quietHoursEnabled ? settings.quietEnd : null,
-            handles: [
-              for (final p in profiles)
-                (platform: p.platformId, handle: p.username),
-            ],
-            rivals: [
-              for (final r in rivals)
-                (
-                  platform: r.platformId,
-                  handle: r.username,
-                  lastRating: r.rating > 0 ? r.rating : null,
-                ),
-            ],
-            streakActiveToday: streak.todaySolved > 0,
-          );
+        onNavigate: (route) => ref.read(routerProvider).go(route),
+        syncDevice: _syncDevice,
+      );
     } catch (_) {}
+  }
+
+  Future<void> _syncDevice() async {
+    if (!mounted) return;
+    final settings = ref.read(settingsProvider);
+    final profiles = ref.read(profilesProvider).profiles;
+    final rivals = ref.read(rivalsProvider).rivals;
+    final streak = ref.read(streakProvider);
+    await ref.read(fcmBridgeProvider).syncRegistration(
+          platforms: settings.alertPlatforms,
+          notificationsEnabled: settings.notificationsEnabled,
+          tone: settings.alertTone.name,
+          quietStart: settings.quietHoursEnabled ? settings.quietStart : null,
+          quietEnd: settings.quietHoursEnabled ? settings.quietEnd : null,
+          handles: [
+            for (final p in profiles)
+              (platform: p.platformId, handle: p.username),
+          ],
+          rivals: [
+            for (final r in rivals)
+              (
+                platform: r.platformId,
+                handle: r.username,
+                lastRating: r.rating > 0 ? r.rating : null,
+              ),
+          ],
+          streakActiveToday: streak.todaySolved > 0,
+        );
   }
 
   @override

@@ -11,12 +11,7 @@ import '../../data/api/krono_api.dart';
 import '../../data/models/platform.dart';
 import 'notification_service.dart';
 
-const List<PlatformId> topicAlertPlatforms = [
-  PlatformId.codeforces,
-  PlatformId.leetcode,
-  PlatformId.codechef,
-  PlatformId.atcoder,
-];
+const topicAlertPlatforms = PlatformId.values;
 
 String resolveDeviceIanaTimezone([DateTime? now]) {
   final tzName = (now ?? DateTime.now()).timeZoneName.toUpperCase();
@@ -98,7 +93,7 @@ class FirebasePushDriver implements PushMessagingDriver {
       _initialized = true;
       return true;
     } catch (e) {
-      debugPrint('[FCM] Firebase unavailable cleanly falling back: $e');
+      if (kDebugMode) debugPrint('[FCM] Firebase unavailable: $e');
       return false;
     }
   }
@@ -116,7 +111,7 @@ class FirebasePushDriver implements PushMessagingDriver {
     try {
       return await _messaging.getToken();
     } catch (e) {
-      debugPrint('[FCM] getToken failed: $e');
+      if (kDebugMode) debugPrint('[FCM] getToken failed: $e');
       return null;
     }
   }
@@ -147,24 +142,10 @@ class FirebasePushDriver implements PushMessagingDriver {
   }
 
   @override
-  Future<void> subscribeToTopic(String topic) async {
-    if (!_initialized) return;
-    try {
-      await _messaging.subscribeToTopic(topic);
-    } catch (e) {
-      debugPrint('[FCM] subscribeToTopic($topic) failed: $e');
-    }
-  }
+  Future<void> subscribeToTopic(String topic) => _messaging.subscribeToTopic(topic);
 
   @override
-  Future<void> unsubscribeFromTopic(String topic) async {
-    if (!_initialized) return;
-    try {
-      await _messaging.unsubscribeFromTopic(topic);
-    } catch (e) {
-      debugPrint('[FCM] unsubscribeFromTopic($topic) failed: $e');
-    }
-  }
+  Future<void> unsubscribeFromTopic(String topic) => _messaging.unsubscribeFromTopic(topic);
 }
 
 /// Bridges Firebase Cloud Messaging with local heads-up alerts, deep links,
@@ -194,7 +175,6 @@ class FcmBridge {
   bool _started = false;
   bool _fcmAvailable = false;
 
-  bool get isPushAvailable => _fcmAvailable;
   String? get cachedToken => _store.getString(_fcmTokenKey);
 
   String getOrCreateDeviceId() {
@@ -208,14 +188,7 @@ class FcmBridge {
 
   Future<void> start({
     required void Function(String route) onNavigate,
-    required List<PlatformId> initialPlatforms,
-    required bool notificationsEnabled,
-    required String tone,
-    String? quietStart,
-    String? quietEnd,
-    List<({PlatformId platform, String handle})>? handles,
-    List<({PlatformId platform, String handle, int? lastRating})>? rivals,
-    bool? streakActiveToday,
+    required Future<void> Function() syncDevice,
   }) async {
     _onNavigate = onNavigate;
     _local.attachNavigationHandler(onNavigate);
@@ -245,70 +218,46 @@ class FcmBridge {
       }),
     );
 
-    _subs.add(
-      _driver.onTokenRefresh.listen((token) {
-        _store.setString(_fcmTokenKey, token);
-        unawaited(
-          syncRegistration(
-            platforms: initialPlatforms,
-            notificationsEnabled: notificationsEnabled,
-            tone: tone,
-            quietStart: quietStart,
-            quietEnd: quietEnd,
-            handles: handles,
-            rivals: rivals,
-            streakActiveToday: streakActiveToday,
-          ),
-        );
-      }),
-    );
+    Future<void> register(String token) async {
+      if (token.isEmpty) return;
+      await _store.setString(_fcmTokenKey, token);
+      await syncDevice();
+    }
+
+    _subs.add(_driver.onTokenRefresh.listen(register));
 
     final initial = await _driver.getInitialMessage();
     if (initial != null) {
       _onNavigate?.call(initial.route);
     }
 
-    final token = await _driver.getToken();
-    if (token != null && token.isNotEmpty) {
-      await _store.setString(_fcmTokenKey, token);
+    final token = await _driver.getToken() ?? cachedToken;
+    if (token != null) {
+      await register(token);
+    } else {
+      await syncDevice();
     }
-
-    await syncTopics(initialPlatforms, enabled: notificationsEnabled);
-    await syncRegistration(
-      platforms: initialPlatforms,
-      notificationsEnabled: notificationsEnabled,
-      tone: tone,
-      quietStart: quietStart,
-      quietEnd: quietEnd,
-      handles: handles,
-      rivals: rivals,
-      streakActiveToday: streakActiveToday,
-    );
   }
 
-  Future<void> syncTopics(
-    List<PlatformId> enabledPlatforms, {
-    required bool enabled,
-  }) async {
-    final desired = enabled
-        ? {
-            for (final p in enabledPlatforms)
-              if (topicAlertPlatforms.contains(p)) topicNameForPlatform(p),
-          }
-        : <String>{};
-
-    final previous = _store.getStringList(_lastTopicsKey).toSet();
-    await _store.setStringList(_lastTopicsKey, desired.toList()..sort());
-
+  Future<void> syncTopics(List<PlatformId> platforms, {required bool enabled}) async {
     if (!_fcmAvailable) return;
-    for (final p in topicAlertPlatforms) {
-      final topic = topicNameForPlatform(p);
-      if (desired.contains(topic) && !previous.contains(topic)) {
-        await _driver.subscribeToTopic(topic);
-      } else if (!desired.contains(topic) && previous.contains(topic)) {
-        await _driver.unsubscribeFromTopic(topic);
+    final desired = enabled ? platforms.map(topicNameForPlatform).toSet() : <String>{};
+    final subscribed = _store.getStringList(_lastTopicsKey).toSet();
+    for (final topic in {...desired, ...subscribed}) {
+      if (desired.contains(topic) == subscribed.contains(topic)) continue;
+      try {
+        if (desired.contains(topic)) {
+          await _driver.subscribeToTopic(topic);
+          subscribed.add(topic);
+        } else {
+          await _driver.unsubscribeFromTopic(topic);
+          subscribed.remove(topic);
+        }
+      } catch (_) {
+        if (kDebugMode) debugPrint('Could not update contest subscription');
       }
     }
+    await _store.setStringList(_lastTopicsKey, subscribed.toList()..sort());
   }
 
   Future<void> syncRegistration({
@@ -321,6 +270,7 @@ class FcmBridge {
     List<({PlatformId platform, String handle, int? lastRating})>? rivals,
     bool? streakActiveToday,
   }) async {
+    await syncTopics(platforms, enabled: notificationsEnabled);
     final token = cachedToken;
     if (token == null || token.isEmpty) return;
     final activePlatforms =
@@ -339,7 +289,7 @@ class FcmBridge {
         streakActiveToday: streakActiveToday,
       );
     } catch (e) {
-      debugPrint('[FCM] Backend sync skipped cleanly: $e');
+      if (kDebugMode) debugPrint('[FCM] Device registration failed: $e');
     }
   }
 

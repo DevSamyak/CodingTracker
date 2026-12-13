@@ -87,7 +87,7 @@ class PotdCard extends ConsumerWidget {
                                 color: Color(0x20FFA116),
                                 shape: BoxShape.circle,
                               ),
-                              child: Icon(Icons.data_object_rounded,
+                              child: const Icon(Icons.data_object_rounded,
                                   size: 22, color: lcColor),
                             ),
                             const SizedBox(width: 12),
@@ -101,7 +101,7 @@ class PotdCard extends ConsumerWidget {
                                         'LEETCODE DAILY',
                                         style: AppText.ui(
                                           size: 10,
-                                          weight: FontWeight.w900,
+                                          weight: FontWeight.w700,
                                           letterSpacing: 0.5,
                                           color: pal.onSurfaceVariant,
                                         ),
@@ -121,7 +121,7 @@ class PotdCard extends ConsumerWidget {
                                             lc.difficulty,
                                             style: AppText.ui(
                                               size: 9,
-                                              weight: FontWeight.w900,
+                                              weight: FontWeight.w700,
                                               letterSpacing: 0.4,
                                               color: diff.text,
                                             ),
@@ -137,7 +137,7 @@ class PotdCard extends ConsumerWidget {
                                     overflow: TextOverflow.ellipsis,
                                     style: AppText.ui(
                                       size: 15,
-                                      weight: FontWeight.w900,
+                                      weight: FontWeight.w700,
                                       height: 20 / 15,
                                       color: pal.onSurface,
                                     ),

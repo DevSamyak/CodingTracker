@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_palette.dart';
 import '../../../core/theme/app_text.dart';
-import '../../../core/utils/haptics.dart';
 import '../../../core/utils/links.dart';
 import '../../../core/widgets/k_widgets.dart';
 import '../../../core/widgets/scale_pressable.dart';
@@ -93,7 +93,7 @@ class CoachSelectorHeader extends ConsumerWidget {
                       selected: pid == selectedPlatform,
                       onTap: () {
                         if (pid != selectedPlatform) {
-                          Haptics.light();
+                          HapticFeedback.lightImpact();
                           onSelectPlatform(pid);
                         }
                       },
@@ -140,14 +140,14 @@ class CoachSelectorHeader extends ConsumerWidget {
                   'RECENT RATED CONTESTS',
                   style: AppText.ui(
                     size: 10,
-                    weight: FontWeight.w800,
+                    weight: FontWeight.w700,
                     letterSpacing: 0.9,
                     color: pal.onSurfaceVariant,
                   ),
                 ),
                 GestureDetector(
                   onTap: () {
-                    Haptics.light();
+                    HapticFeedback.lightImpact();
                     onToggleManualInput();
                   },
                   child: Text(
@@ -176,7 +176,7 @@ class CoachSelectorHeader extends ConsumerWidget {
                   return ScalePressable(
                     scale: 0.95,
                     onTap: () {
-                      Haptics.light();
+                      HapticFeedback.lightImpact();
                       onSelectRecentContest(item);
                     },
                     child: AnimatedContainer(
@@ -206,7 +206,7 @@ class CoachSelectorHeader extends ConsumerWidget {
                               style: AppText.ui(
                                 size: 12,
                                 weight:
-                                    selected ? FontWeight.w800 : FontWeight.w600,
+                                    selected ? FontWeight.w700 : FontWeight.w600,
                                 color: selected ? pal.primary : pal.onSurface,
                               ),
                             ),
@@ -238,7 +238,7 @@ class CoachSelectorHeader extends ConsumerWidget {
             onTap: isLoading
                 ? null
                 : () {
-                    Haptics.medium();
+                    HapticFeedback.mediumImpact();
                     onAnalyze();
                   },
             child: Container(
@@ -273,7 +273,7 @@ class CoachSelectorHeader extends ConsumerWidget {
                     isLoading ? 'Analyzing Contest...' : 'Analyze Contest',
                     style: AppText.ui(
                       size: 14,
-                      weight: FontWeight.w800,
+                      weight: FontWeight.w700,
                       color: pal.onAccent,
                     ),
                   ),
@@ -329,7 +329,7 @@ class _SegmentedPlatformPill extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
           style: AppText.ui(
             size: 12,
-            weight: selected ? FontWeight.w800 : FontWeight.w600,
+            weight: selected ? FontWeight.w700 : FontWeight.w600,
             color: selected ? pal.onSurface : pal.onSurfaceVariant,
           ),
         ),
@@ -571,7 +571,7 @@ class HeroInsightCard extends StatelessWidget {
                   IconButton(
                     tooltip: 'Refresh analysis',
                     onPressed: () {
-                      Haptics.light();
+                      HapticFeedback.lightImpact();
                       onRefresh!();
                     },
                     padding: const EdgeInsets.all(4),
@@ -593,7 +593,7 @@ class HeroInsightCard extends StatelessWidget {
               report.headline,
               style: AppText.ui(
                 size: 20,
-                weight: FontWeight.w900,
+                weight: FontWeight.w700,
                 height: 26 / 20,
                 letterSpacing: -0.4,
                 color: pal.onSurface,
@@ -620,7 +620,7 @@ class HeroInsightCard extends StatelessWidget {
                           style.label,
                           style: AppText.ui(
                             size: 11,
-                            weight: FontWeight.w800,
+                            weight: FontWeight.w700,
                             color: style.fg,
                           ),
                         ),
@@ -921,7 +921,7 @@ class _TopicCalloutCard extends StatelessWidget {
                       title,
                       style: AppText.ui(
                         size: 15,
-                        weight: FontWeight.w800,
+                        weight: FontWeight.w700,
                         color: pal.onSurface,
                       ),
                     ),
@@ -974,7 +974,7 @@ class _TopicCalloutCard extends StatelessWidget {
               'ATTEMPTED BUT FAILED',
               style: AppText.ui(
                 size: 10,
-                weight: FontWeight.w800,
+                weight: FontWeight.w700,
                 letterSpacing: 0.8,
                 color: pal.error,
               ),
@@ -991,7 +991,7 @@ class _TopicCalloutCard extends StatelessWidget {
               'MISSED / NEXT UNSOLVED',
               style: AppText.ui(
                 size: 10,
-                weight: FontWeight.w800,
+                weight: FontWeight.w700,
                 letterSpacing: 0.8,
                 color: pal.onSurfaceVariant,
               ),
@@ -1080,7 +1080,7 @@ class _TopicMasteryBarRow extends StatelessWidget {
                 item.displayName,
                 style: AppText.ui(
                   size: 13,
-                  weight: FontWeight.w800,
+                  weight: FontWeight.w700,
                   color: pal.onSurface,
                 ),
               ),
@@ -1095,7 +1095,7 @@ class _TopicMasteryBarRow extends StatelessWidget {
                 item.tierLabel,
                 style: AppText.ui(
                   size: 10,
-                  weight: FontWeight.w800,
+                  weight: FontWeight.w700,
                   color: accent,
                 ),
               ),
@@ -1247,7 +1247,7 @@ class UpsolveQuestsSection extends ConsumerWidget {
                     ),
                   ),
                   onToggleMastered: () {
-                    Haptics.light();
+                    HapticFeedback.lightImpact();
                     ref
                         .read(upsolveQuestsProvider.notifier)
                         .toggle(report.platformId, quests[i].problem.problemId);
@@ -1285,7 +1285,7 @@ class _QuestCard extends StatelessWidget {
     return ScalePressable(
       scale: 0.985,
       onTap: () {
-        Haptics.light();
+        HapticFeedback.lightImpact();
         openUrl(problem.url);
       },
       child: AnimatedOpacity(
@@ -1382,7 +1382,7 @@ class _QuestCard extends StatelessWidget {
                               'Finish the One That Got Away',
                               style: AppText.ui(
                                 size: 10,
-                                weight: FontWeight.w800,
+                                weight: FontWeight.w700,
                                 color: pal.onAccent,
                               ),
                             ),
@@ -1394,7 +1394,7 @@ class _QuestCard extends StatelessWidget {
                       duration: const Duration(milliseconds: 200),
                       style: AppText.ui(
                         size: 14,
-                        weight: FontWeight.w800,
+                        weight: FontWeight.w700,
                         color: pal.onSurface,
                       ).copyWith(
                         decoration:
@@ -1594,7 +1594,7 @@ class _RoadmapTimelineRow extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                           style: AppText.ui(
                             size: 14,
-                            weight: FontWeight.w800,
+                            weight: FontWeight.w700,
                             color: pal.onSurface,
                           ),
                         ),
@@ -1713,7 +1713,7 @@ class _SteppedLoadingCardState extends State<SteppedLoadingCard>
                           current.title,
                           style: AppText.ui(
                             size: 15,
-                            weight: FontWeight.w800,
+                            weight: FontWeight.w700,
                             color: pal.onSurface,
                           ),
                         ),

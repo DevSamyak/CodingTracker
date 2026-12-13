@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/theme/app_palette.dart';
 import '../../core/theme/app_text.dart';
 import '../../core/utils/format.dart';
-import '../../core/utils/haptics.dart';
 import '../../core/widgets/skeleton.dart';
 import '../../data/models/history.dart';
 import '../../data/models/platform.dart';
@@ -46,7 +46,7 @@ class ContestHistory extends ConsumerWidget {
         void openAnalysis(ContestResult entry) {
           final cid = entry.contestId?.trim() ?? '';
           if (!supportsCoach || cid.isEmpty) return;
-          Haptics.light();
+          HapticFeedback.lightImpact();
           final router = GoRouter.maybeOf(context);
           if (router != null) {
             if (Navigator.of(context).canPop()) {
@@ -112,7 +112,7 @@ class ContestHistory extends ConsumerWidget {
                           entries[i].place > 0 ? '#${entries[i].place}' : '—',
                           style: AppText.ui(
                             size: 11,
-                            weight: FontWeight.w800,
+                            weight: FontWeight.w700,
                             color: pal.onSurfaceVariant,
                           ),
                         ),
@@ -167,7 +167,7 @@ class ContestHistory extends ConsumerWidget {
                                   'Analyze',
                                   style: AppText.ui(
                                     size: 10,
-                                    weight: FontWeight.w800,
+                                    weight: FontWeight.w700,
                                     color: pal.primary,
                                   ),
                                 ),

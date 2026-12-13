@@ -26,7 +26,7 @@ class AppText {
     );
   }
 
-  /// Inter with an explicit weight. Handy because most Krono labels are 800/900.
+  /// Inter for interface text.
   static TextStyle ui({
     required double size,
     FontWeight weight = FontWeight.w400,
@@ -56,9 +56,9 @@ class AppText {
           color: color,
         );
     return TextTheme(
-      displayLarge: s(57, FontWeight.w900, -0.25, 64),
-      displayMedium: s(45, FontWeight.w900, 0, 52),
-      displaySmall: s(36, FontWeight.w900, 0, 44),
+      displayLarge: s(57, FontWeight.w700, -0.25, 64),
+      displayMedium: s(45, FontWeight.w700, 0, 52),
+      displaySmall: s(36, FontWeight.w700, 0, 44),
       headlineLarge: s(32, FontWeight.w700, -0.5, 40),
       headlineMedium: s(28, FontWeight.w700, -0.25, 36),
       headlineSmall: s(24, FontWeight.w700, 0, 32),

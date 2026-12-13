@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
-import '../utils/haptics.dart';
 
 enum HapticKind { none, light, medium }
 
@@ -43,9 +43,9 @@ class _ScalePressableState extends State<ScalePressable> {
           ? () {
               switch (widget.haptic) {
                 case HapticKind.light:
-                  Haptics.light();
+                  HapticFeedback.lightImpact();
                 case HapticKind.medium:
-                  Haptics.medium();
+                  HapticFeedback.mediumImpact();
                 case HapticKind.none:
                   break;
               }

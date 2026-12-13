@@ -1,99 +1,18 @@
-import 'dart:convert';
-
 import 'package:cpclient/core/storage/local_store.dart';
 import 'package:cpclient/core/theme/accent_palette.dart';
 import 'package:cpclient/core/theme/app_theme.dart';
 import 'package:cpclient/data/api/api_exception.dart';
 import 'package:cpclient/data/api/krono_api.dart';
 import 'package:cpclient/data/models/coach_report.dart';
-import 'package:cpclient/data/models/contest.dart';
 import 'package:cpclient/data/models/history.dart';
 import 'package:cpclient/data/models/platform.dart';
-import 'package:cpclient/data/models/unified_profile.dart';
 import 'package:cpclient/features/coach/coach_screen.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-class _MemoryStore implements LocalStore {
-  final Map<String, Object?> _kv = {};
-
-  @override
-  Future<void> clearProfiles() async {}
-
-  @override
-  Future<void> deleteProfile(String id) async {}
-
-  @override
-  Future<void> deleteRival(String id) async {}
-
-  @override
-  bool getBool(String key, {bool fallback = false}) =>
-      _kv[key] is bool ? _kv[key]! as bool : fallback;
-
-  @override
-  DateTime? getDateTime(String key) => null;
-
-  @override
-  int getInt(String key, {int fallback = 0}) =>
-      _kv[key] is int ? _kv[key]! as int : fallback;
-
-  @override
-  Map<String, dynamic>? getJson(String key) {
-    final raw = getString(key);
-    if (raw == null) return null;
-    final decoded = jsonDecode(raw);
-    return decoded is Map<String, dynamic> ? decoded : null;
-  }
-
-  @override
-  List<UnifiedProfile> getProfiles() => const [];
-
-  @override
-  List<UnifiedProfile> getRivals() => const [];
-
-  @override
-  String? getString(String key) => _kv[key] as String?;
-
-  @override
-  List<String> getStringList(String key) => const [];
-
-  @override
-  List<Contest> getUpcomingContests() => const [];
-
-  @override
-  Future<void> saveContest(Contest c) async {}
-
-  @override
-  Future<void> saveProfile(UnifiedProfile p) async {}
-
-  @override
-  Future<void> saveRival(UnifiedProfile p) async {}
-
-  @override
-  Future<void> setBool(String key, bool value) async => _kv[key] = value;
-
-  @override
-  Future<void> setDateTime(String key, DateTime value) async {}
-
-  @override
-  Future<void> setInt(String key, int value) async => _kv[key] = value;
-
-  @override
-  Future<void> setJson(String key, Map<String, dynamic> value) =>
-      setString(key, jsonEncode(value));
-
-  @override
-  Future<void> setString(String key, String value) async => _kv[key] = value;
-
-  @override
-  Future<void> setStringList(String key, List<String> value) async =>
-      _kv[key] = value;
-
-  @override
-  Future<void> upsertContests(List<Contest> incoming) async {}
-}
+import 'memory_store.dart';
 
 class _FakeCoachApi extends KronoApi {
   _FakeCoachApi({this.report, this.error}) : super(Dio());
@@ -220,7 +139,7 @@ void main() {
     testWidgets(
         'ContestCoachScreen waits for manual Analyze tap, renders metrics, upsolve, plan, and caches offline',
         (tester) async {
-      final store = _MemoryStore();
+      final store = MemoryStore();
       final api = _FakeCoachApi(report: _sampleReport());
 
       tester.view.physicalSize = const Size(800, 1400);
@@ -270,7 +189,7 @@ void main() {
 
     testWidgets('ContestCoachScreen displays rate limit error state cleanly',
         (tester) async {
-      final store = _MemoryStore();
+      final store = MemoryStore();
       final api = _FakeCoachApi(
         error: const ApiException(
           'AI Coach limit reached (2 contest reviews per day).',

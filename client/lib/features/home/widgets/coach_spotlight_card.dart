@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../core/theme/app_palette.dart';
 import '../../../core/theme/app_text.dart';
-import '../../../core/utils/haptics.dart';
 import '../../../core/widgets/scale_pressable.dart';
 import '../../coach/coach_provider.dart';
 
@@ -18,7 +18,7 @@ class CoachSpotlightCard extends ConsumerWidget {
     final latest = ref.watch(latestCoachSummaryProvider);
 
     void openCoach() {
-      Haptics.light();
+      HapticFeedback.lightImpact();
       if (latest != null) {
         context.go(
           Uri(
@@ -105,7 +105,7 @@ class CoachSpotlightCard extends ConsumerWidget {
                             'Contest Analysis',
                             style: AppText.ui(
                               size: 11,
-                              weight: FontWeight.w900,
+                              weight: FontWeight.w700,
                               letterSpacing: 0.6,
                               color: pal.primary,
                             ),
@@ -141,7 +141,7 @@ class CoachSpotlightCard extends ConsumerWidget {
                         overflow: TextOverflow.ellipsis,
                         style: AppText.ui(
                           size: 15,
-                          weight: FontWeight.w800,
+                          weight: FontWeight.w700,
                           height: 20 / 15,
                           color: pal.onSurface,
                         ),

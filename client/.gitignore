@@ -71,7 +71,6 @@ firebase.json
 google-services.json
 GoogleService-Info.plist
 firebase_options.dart
-/web/firebase-messaging-sw.js
 
 # Generated Android reports
 /android/build/

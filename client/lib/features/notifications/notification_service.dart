@@ -81,7 +81,7 @@ class NotificationService {
           );
       _ready = true;
     } catch (e) {
-      debugPrint('[Notifications] init failed: $e');
+      if (kDebugMode) debugPrint('[Notifications] init failed: $e');
     }
   }
 
@@ -117,7 +117,7 @@ class NotificationService {
             false;
       }
     } catch (e) {
-      debugPrint('[Notifications] requestPermission failed: $e');
+      if (kDebugMode) debugPrint('[Notifications] requestPermission failed: $e');
     }
     return false;
   }
@@ -154,7 +154,7 @@ class NotificationService {
         );
         count++;
       } catch (e) {
-        debugPrint('[Notifications] schedule failed for ${c.id}: $e');
+        if (kDebugMode) debugPrint('[Notifications] schedule failed for ${c.id}: $e');
       }
     }
     return count;
@@ -174,7 +174,7 @@ class NotificationService {
     try {
       await _plugin.cancelAll();
     } catch (e) {
-      debugPrint('[Notifications] cancelAll failed: $e');
+      if (kDebugMode) debugPrint('[Notifications] cancelAll failed: $e');
     }
   }
 
@@ -190,7 +190,7 @@ class NotificationService {
       final id = notificationId(dedupeTag ?? '$title|$body', 0);
       await _plugin.show(id, title, body, _details, payload: route);
     } catch (e) {
-      debugPrint('[Notifications] showRemoteAlert failed: $e');
+      if (kDebugMode) debugPrint('[Notifications] showRemoteAlert failed: $e');
     }
   }
 

@@ -15,15 +15,6 @@ import 'contest_card.dart';
 import 'contests_provider.dart';
 import 'platform_selector.dart';
 
-const List<PlatformId> _filterPlatforms = [
-  PlatformId.codeforces,
-  PlatformId.leetcode,
-  PlatformId.codechef,
-  PlatformId.atcoder,
-  PlatformId.geeksforgeeks,
-  PlatformId.hackerrank,
-];
-
 class _Section {
   const _Section(this.title, this.contests, {this.isLive = false});
 
@@ -80,7 +71,7 @@ class _ContestsScreenState extends ConsumerState<ContestsScreen> {
   @override
   void initState() {
     super.initState();
-    Future.microtask(() => ref.read(contestsProvider.notifier).load());
+    Future.microtask(() => ref.read(contestsProvider.notifier).sync());
   }
 
   @override
@@ -112,11 +103,7 @@ class _ContestsScreenState extends ConsumerState<ContestsScreen> {
       rows.addAll(s.contests);
     }
 
-    final degradedProviders = <String>{
-      ...state.degradedProviders,
-      for (final w in state.warnings)
-        if (w.platformId != null) w.platformId!.name,
-    }.toList();
+    final degradedProviders = state.degradedProviders;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -145,7 +132,7 @@ class _ContestsScreenState extends ConsumerState<ContestsScreen> {
                               .toUpperCase(),
                           style: AppText.ui(
                             size: 10,
-                            weight: FontWeight.w900,
+                            weight: FontWeight.w700,
                             letterSpacing: 0.5,
                             color: pal.onSurfaceVariant,
                           ),
@@ -168,7 +155,7 @@ class _ContestsScreenState extends ConsumerState<ContestsScreen> {
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
           child: PlatformSelector(
-            platforms: _filterPlatforms,
+            platforms: PlatformId.values,
             selected: _platform,
             onSelect: (p) => setState(() => _platform = p),
           ),
@@ -191,37 +178,7 @@ class _ContestsScreenState extends ConsumerState<ContestsScreen> {
                     itemCount: rows.length,
                     itemBuilder: (context, i) {
                       final row = rows[i];
-                      if (row is _Section) {
-                        return Padding(
-                          padding: const EdgeInsets.only(top: 16, bottom: 10),
-                          child: row.isLive
-                              ? Align(
-                                  alignment: Alignment.centerLeft,
-                                  child: PillTag(
-                                    color: const Color(0x1FEF4444),
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 12, vertical: 5),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        const LiveDot(size: 7),
-                                        const SizedBox(width: 6),
-                                        Text(
-                                          'LIVE NOW',
-                                          style: AppText.ui(
-                                            size: 11,
-                                            weight: FontWeight.w900,
-                                            letterSpacing: 0.6,
-                                            color: const Color(0xFFEF4444),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                )
-                              : SectionHeading(row.title),
-                        );
-                      }
+                      if (row is _Section) return _sectionHeader(row);
                       final contest = row as Contest;
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 10),
@@ -239,6 +196,36 @@ class _ContestsScreenState extends ConsumerState<ContestsScreen> {
   }
 }
 
+Widget _sectionHeader(_Section row) => Padding(
+    padding: const EdgeInsets.only(top: 16, bottom: 10),
+    child: row.isLive
+        ? Align(
+            alignment: Alignment.centerLeft,
+            child: PillTag(
+              color: const Color(0x1FEF4444),
+              padding: const EdgeInsets.symmetric(
+                  horizontal: 12, vertical: 5),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const LiveDot(size: 7),
+                  const SizedBox(width: 6),
+                  Text(
+                    'LIVE NOW',
+                    style: AppText.ui(
+                      size: 11,
+                      weight: FontWeight.w700,
+                      letterSpacing: 0.6,
+                      color: const Color(0xFFEF4444),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          )
+        : SectionHeading(row.title),
+  );
+
 class _Title extends StatelessWidget {
   const _Title(this.text);
 
@@ -250,7 +237,7 @@ class _Title extends StatelessWidget {
       text,
       style: AppText.ui(
         size: 34,
-        weight: FontWeight.w900,
+        weight: FontWeight.w700,
         letterSpacing: -1,
         color: context.pal.onSurface,
       ),
@@ -258,14 +245,14 @@ class _Title extends StatelessWidget {
   }
 }
 
-class _EmptyState extends StatelessWidget {
+class _EmptyState extends ConsumerWidget {
   const _EmptyState({required this.platform, this.error});
 
   final PlatformId? platform;
   final String? error;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final pal = context.pal;
     final message = error ??
         (platform == null
@@ -287,7 +274,7 @@ class _EmptyState extends StatelessWidget {
           textAlign: TextAlign.center,
           style: AppText.ui(
             size: 16,
-            weight: FontWeight.w800,
+            weight: FontWeight.w700,
             color: pal.onSurface,
           ),
         ),
@@ -302,6 +289,11 @@ class _EmptyState extends StatelessWidget {
             ),
           ),
         ),
+        if (error != null)
+          TextButton(
+            onPressed: () => ref.read(contestsProvider.notifier).sync(),
+            child: const Text('Retry'),
+          ),
       ],
     );
   }

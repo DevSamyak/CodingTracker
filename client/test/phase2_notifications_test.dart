@@ -1,13 +1,12 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:cpclient/core/storage/local_store.dart';
 import 'package:cpclient/core/theme/accent_palette.dart';
 import 'package:cpclient/core/theme/app_theme.dart';
 import 'package:cpclient/data/api/krono_api.dart';
+import 'package:cpclient/features/contests/contests_screen.dart';
 import 'package:cpclient/data/models/contest.dart';
 import 'package:cpclient/data/models/platform.dart';
-import 'package:cpclient/data/models/unified_profile.dart';
 import 'package:cpclient/features/home/home_widget_sync.dart';
 import 'package:cpclient/features/home/streak_provider.dart';
 import 'package:cpclient/features/notifications/fcm_bridge.dart';
@@ -18,105 +17,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-class _MemoryLocalStore implements LocalStore {
-  final Map<String, UnifiedProfile> _profiles = {};
-  final Map<String, UnifiedProfile> _rivals = {};
-  final Map<String, Contest> _contests = {};
-  final Map<String, Object?> _kv = {};
-
-  @override
-  List<UnifiedProfile> getProfiles() => _profiles.values.toList();
-
-  @override
-  Future<void> saveProfile(UnifiedProfile p) async => _profiles[p.id] = p;
-
-  @override
-  Future<void> deleteProfile(String id) async => _profiles.remove(id);
-
-  @override
-  Future<void> clearProfiles() async => _profiles.clear();
-
-  @override
-  List<UnifiedProfile> getRivals() => _rivals.values.toList();
-
-  @override
-  Future<void> saveRival(UnifiedProfile p) async => _rivals[p.id] = p;
-
-  @override
-  Future<void> deleteRival(String id) async => _rivals.remove(id);
-
-  @override
-  List<Contest> getUpcomingContests() => _contests.values.toList();
-
-  @override
-  Future<void> saveContest(Contest c) async => _contests[c.id] = c;
-
-  @override
-  Future<void> upsertContests(List<Contest> incoming) async {
-    for (final c in incoming) {
-      _contests[c.id] = c;
-    }
-  }
-
-  @override
-  bool getBool(String key, {bool fallback = false}) {
-    final v = _kv[key];
-    return v is bool ? v : fallback;
-  }
-
-  @override
-  Future<void> setBool(String key, bool value) async => _kv[key] = value;
-
-  @override
-  String? getString(String key) {
-    final v = _kv[key];
-    return v is String ? v : null;
-  }
-
-  @override
-  Future<void> setString(String key, String value) async => _kv[key] = value;
-
-  @override
-  int getInt(String key, {int fallback = 0}) {
-    final v = _kv[key];
-    return v is int ? v : fallback;
-  }
-
-  @override
-  Future<void> setInt(String key, int value) async => _kv[key] = value;
-
-  @override
-  List<String> getStringList(String key) {
-    final v = _kv[key];
-    return v is List ? v.map((e) => e.toString()).toList() : const [];
-  }
-
-  @override
-  Future<void> setStringList(String key, List<String> value) async =>
-      _kv[key] = List<String>.from(value);
-
-  @override
-  Map<String, dynamic>? getJson(String key) {
-    final raw = getString(key);
-    if (raw == null) return null;
-    final decoded = jsonDecode(raw);
-    return decoded is Map<String, dynamic> ? decoded : null;
-  }
-
-  @override
-  Future<void> setJson(String key, Map<String, dynamic> value) =>
-      setString(key, jsonEncode(value));
-
-  @override
-  DateTime? getDateTime(String key) {
-    final raw = getString(key);
-    return raw == null ? null : DateTime.tryParse(raw);
-  }
-
-  @override
-  Future<void> setDateTime(String key, DateTime value) =>
-      setString(key, value.toUtc().toIso8601String());
-}
+import 'memory_store.dart';
 
 class _FakeKronoApi extends KronoApi {
   _FakeKronoApi() : super(Dio());
@@ -268,10 +169,10 @@ class _FakeWidgetDriver implements HomeWidgetDriver {
 }
 
 void main() {
-  late _MemoryLocalStore store;
+  late MemoryStore store;
 
   setUp(() {
-    store = _MemoryLocalStore();
+    store = MemoryStore();
   });
 
   group('Phase 2 retention & home widget', () {
@@ -288,16 +189,26 @@ void main() {
         driver: driver,
       );
 
+      var tone = 'spicy';
       await bridge.start(
         onNavigate: navigated.add,
-        initialPlatforms: const [PlatformId.codeforces, PlatformId.leetcode],
-        notificationsEnabled: true,
-        tone: 'spicy',
+        syncDevice: () => bridge.syncRegistration(
+          platforms: const [PlatformId.codeforces, PlatformId.leetcode],
+          notificationsEnabled: true,
+          tone: tone,
+        ),
       );
 
       expect(driver.subscribed, ['alerts_codeforces', 'alerts_leetcode']);
       expect(api.registerCalls.length, 1);
       expect(api.registerCalls.first['token'], 'fcm-fake-token');
+
+      tone = 'professional';
+      driver.tokenCtrl.add('rotated-test-token');
+      await Future<void>.delayed(Duration.zero);
+      expect(api.registerCalls.last['token'], 'rotated-test-token');
+      expect(api.registerCalls.last['tone'], 'professional');
+      expect(driver.subscribed, hasLength(2));
 
       driver.fgCtrl.add(
         const IncomingPushMessage(
@@ -323,6 +234,45 @@ void main() {
 
       await bridge.dispose();
       await driver.close();
+    });
+
+    testWidgets('Contest filters show four platforms and retry a failed fetch', (tester) async {
+      final dio = Dio();
+      var requests = 0;
+      dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+        expect(options.path, '/api/v1/contests');
+        if (++requests == 1) {
+          handler.reject(DioException(
+            requestOptions: options,
+            type: DioExceptionType.connectionError,
+          ));
+          return;
+        }
+        handler.resolve(Response(
+          requestOptions: options,
+          data: {'contests': [], 'warnings': [], 'fetchedAt': '2026-12-13T12:00:00Z'},
+        ));
+      }));
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          localStoreProvider.overrideWithValue(store),
+          apiProvider.overrideWithValue(KronoApi(dio)),
+          notificationServiceProvider.overrideWithValue(_FakeNotificationService()),
+        ],
+        child: MaterialApp(
+          theme: buildTheme(isDark: true, accent: AccentName.blue),
+          home: const Scaffold(body: ContestsScreen()),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(PlatformId.values.map((p) => p.name), ['codeforces', 'leetcode', 'codechef', 'atcoder']);
+      for (final platform in PlatformId.values) {
+        expect(find.text(Platforms.of(platform).name), findsOneWidget);
+      }
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(requests, 2);
+      expect(find.text('No contests found'), findsOneWidget);
     });
 
     test('HomeWidgetSync computes countdown and streak payload cleanly',

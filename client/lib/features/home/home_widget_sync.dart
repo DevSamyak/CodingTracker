@@ -111,8 +111,6 @@ class HomeWidgetSync {
         return 'CC';
       case PlatformId.atcoder:
         return 'AC';
-      default:
-        return Platforms.of(id).name;
     }
   }
 
@@ -155,7 +153,7 @@ class HomeWidgetSync {
         iOSName: iosWidgetKind,
       );
     } catch (e) {
-      debugPrint('[HomeWidgetSync] skipped cleanly: $e');
+      if (kDebugMode) debugPrint('[HomeWidgetSync] skipped cleanly: $e');
     }
     return payload;
   }

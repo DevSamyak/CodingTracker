@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 
 import '../theme/app_palette.dart';
 import '../theme/app_text.dart';
-import '../utils/haptics.dart';
 
 class _Tab {
   const _Tab(this.label, this.icon, this.activeIcon);
@@ -58,7 +58,7 @@ class AppShell extends StatelessWidget {
                   tab: tabs[i],
                   selected: navigationShell.currentIndex == i,
                   onTap: () {
-                    Haptics.light();
+                    HapticFeedback.lightImpact();
                     navigationShell.goBranch(
                       i,
                       initialLocation: i == navigationShell.currentIndex,

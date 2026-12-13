@@ -89,7 +89,7 @@ class CumulativeStats extends StatelessWidget {
                               'Problems Solved',
                               style: AppText.ui(
                                 size: 12,
-                                weight: FontWeight.w800,
+                                weight: FontWeight.w700,
                                 color: dark
                                     ? const Color(0xFF6EE7B7)
                                     : const Color(0xFF047857),
@@ -230,7 +230,7 @@ class _SmallTile extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: AppText.ui(
                     size: 10,
-                    weight: FontWeight.w800,
+                    weight: FontWeight.w700,
                     letterSpacing: 0.4,
                     color: labelColor,
                   ),

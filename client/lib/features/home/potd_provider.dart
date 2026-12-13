@@ -5,15 +5,13 @@ import '../../data/api/krono_api.dart';
 import '../../data/models/potd.dart';
 
 class PotdState {
-  const PotdState({this.leetcode, this.gfg, this.isLoading = false});
+  const PotdState({this.leetcode, this.isLoading = false});
 
   final Potd? leetcode;
-  final Potd? gfg;
   final bool isLoading;
 
-  PotdState copyWith({Potd? leetcode, Potd? gfg, bool? isLoading}) => PotdState(
+  PotdState copyWith({Potd? leetcode, bool? isLoading}) => PotdState(
         leetcode: leetcode ?? this.leetcode,
-        gfg: gfg ?? this.gfg,
         isLoading: isLoading ?? this.isLoading,
       );
 }
@@ -28,7 +26,7 @@ class PotdNotifier extends Notifier<PotdState> {
     final cached = ref.read(localStoreProvider).getJson(_key);
     if (cached == null) return const PotdState();
     final res = PotdResponse.fromJson(cached);
-    return PotdState(leetcode: res.leetcode, gfg: res.gfg);
+    return PotdState(leetcode: res.leetcode);
   }
 
   Future<void> refresh() async {
@@ -37,11 +35,9 @@ class PotdNotifier extends Notifier<PotdState> {
       final res = await ref.read(apiProvider).potd();
       state = PotdState(
         leetcode: res.leetcode ?? state.leetcode,
-        gfg: res.gfg ?? state.gfg,
       );
       await ref.read(localStoreProvider).setJson(_key, {
         'leetcode': state.leetcode?.toJson(),
-        'gfg': state.gfg?.toJson(),
       });
     } catch (_) {
       state = state.copyWith(isLoading: false); // keep cached values

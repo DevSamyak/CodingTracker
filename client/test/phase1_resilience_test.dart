@@ -1,4 +1,3 @@
-import 'package:cpclient/core/observability/error_reporter.dart';
 import 'package:cpclient/core/theme/accent_palette.dart';
 import 'package:cpclient/core/theme/app_theme.dart';
 import 'package:cpclient/core/widgets/freshness_banner.dart';
@@ -62,7 +61,7 @@ void main() {
     });
   });
 
-  group('Phase 1 widgets and observability', () {
+  group('Freshness widgets', () {
     testWidgets('SyncedChip and DegradedProvidersPill render properly',
         (tester) async {
       await tester.pumpWidget(
@@ -84,17 +83,6 @@ void main() {
 
       expect(find.textContaining('Synced 5m ago'), findsOneWidget);
       expect(find.text('CodeChef temporarily delayed'), findsOneWidget);
-    });
-
-    test('ErrorReporter safely records errors with default no-op sink', () {
-      expect(
-        () => ErrorReporter.record(
-          StateError('test'),
-          StackTrace.current,
-          context: 'unit_test',
-        ),
-        returnsNormally,
-      );
     });
   });
 }

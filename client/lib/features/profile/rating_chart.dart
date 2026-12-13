@@ -202,7 +202,7 @@ class HistoryNotice extends StatelessWidget {
                   actionLabel!,
                   style: AppText.ui(
                     size: 12,
-                    weight: FontWeight.w800,
+                    weight: FontWeight.w700,
                     color: pal.primary,
                   ),
                 ),

@@ -1,12 +1,12 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/storage/local_store.dart';
 import '../../core/theme/app_palette.dart';
 import '../../core/theme/app_text.dart';
-import '../../core/utils/haptics.dart';
 import '../../core/widgets/k_widgets.dart';
 import '../../data/api/api_exception.dart';
 import '../../data/models/coach_report.dart';
@@ -259,7 +259,7 @@ class _ContestCoachScreenState extends ConsumerState<ContestCoachScreen> {
                         'CONTEST ANALYSIS',
                         style: AppText.ui(
                           size: 10,
-                          weight: FontWeight.w900,
+                          weight: FontWeight.w700,
                           letterSpacing: 1.0,
                           color: pal.primary,
                         ),
@@ -271,7 +271,7 @@ class _ContestCoachScreenState extends ConsumerState<ContestCoachScreen> {
                         overflow: TextOverflow.ellipsis,
                         style: AppText.ui(
                           size: 20,
-                          weight: FontWeight.w900,
+                          weight: FontWeight.w700,
                           letterSpacing: -0.4,
                           color: pal.onSurface,
                         ),
@@ -285,7 +285,7 @@ class _ContestCoachScreenState extends ConsumerState<ContestCoachScreen> {
                     size: 38,
                     iconSize: 20,
                     onTap: () {
-                      Haptics.light();
+                      HapticFeedback.lightImpact();
                       _triggerAnalyze(forceRegenerate: true);
                     },
                   ),
@@ -428,7 +428,7 @@ class _EmptyCoachPrompt extends StatelessWidget {
                   'Ready when you are',
                   style: AppText.ui(
                     size: 16,
-                    weight: FontWeight.w900,
+                    weight: FontWeight.w700,
                     color: pal.onSurface,
                   ),
                 ),

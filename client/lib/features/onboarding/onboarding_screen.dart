@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/app_palette.dart';
 import '../../core/theme/app_text.dart';
-import '../../core/utils/haptics.dart';
 import '../../core/widgets/scale_pressable.dart';
 import 'onboarding_provider.dart';
 
@@ -29,30 +29,30 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   final ValueNotifier<double> _page = ValueNotifier<double>(0);
   int _index = 0;
 
-  late final List<_Slide> _slides = [
+  static const List<_Slide> _slides = [
     _Slide(
       Icons.rocket_launch_outlined,
       'Welcome to Codly',
       'Your competitive programming companion.\nTrack contests, sync profiles, and never miss a round.',
-      const Color(0xFF3B82F6),
+      Color(0xFF3B82F6),
     ),
     _Slide(
       Icons.emoji_events_outlined,
       'All Contests, One Place',
-      'Upcoming contests from Codeforces, LeetCode, AtCoder, CodeChef, and more — all in a single timeline.',
-      const Color(0xFFEF4444),
+      'Upcoming contests from Codeforces, LeetCode, AtCoder, and CodeChef — all in a single timeline.',
+      Color(0xFFEF4444),
     ),
     _Slide(
       Icons.show_chart_rounded,
       'Track Your Progress',
       'Connect your profiles to see live ratings, rating graphs, contest history, and rival leaderboards.',
-      const Color(0xFF10B981),
+      Color(0xFF10B981),
     ),
     _Slide(
       Icons.notifications_active_outlined,
       'Never Miss a Contest',
       'Get smart notifications before contests start. Customize reminders and background sync in Settings.',
-      const Color(0xFFF59E0B),
+      Color(0xFFF59E0B),
     ),
   ];
 
@@ -71,7 +71,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   }
 
   void _next() {
-    Haptics.light();
+    HapticFeedback.lightImpact();
     if (_isLast) {
       _finish();
     } else {
@@ -157,7 +157,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                                   textAlign: TextAlign.center,
                                   style: AppText.ui(
                                     size: 32,
-                                    weight: FontWeight.w900,
+                                    weight: FontWeight.w700,
                                     letterSpacing: -0.8,
                                     color: pal.onSurface,
                                   ),
@@ -226,7 +226,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                                   'Get Started',
                                   style: AppText.ui(
                                     size: 17,
-                                    weight: FontWeight.w800,
+                                    weight: FontWeight.w700,
                                     color: pal.onAccent,
                                   ),
                                 )
@@ -237,7 +237,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                                       'Next',
                                       style: AppText.ui(
                                         size: 17,
-                                        weight: FontWeight.w800,
+                                        weight: FontWeight.w700,
                                         color: pal.onAccent,
                                       ),
                                     ),
@@ -260,7 +260,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTap: () {
-                    Haptics.light();
+                    HapticFeedback.lightImpact();
                     _finish();
                   },
                   child: Padding(
@@ -270,7 +270,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                       'SKIP',
                       style: AppText.ui(
                         size: 14,
-                        weight: FontWeight.w800,
+                        weight: FontWeight.w700,
                         letterSpacing: 0.5,
                         color: pal.onSurfaceVariant,
                       ),

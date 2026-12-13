@@ -10,7 +10,7 @@ Future<void> openUrl(String? url) async {
   try {
     await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
   } catch (e) {
-    debugPrint('openUrl failed for $url: $e');
+    if (kDebugMode) debugPrint('openUrl failed for $url: $e');
   }
 }
 

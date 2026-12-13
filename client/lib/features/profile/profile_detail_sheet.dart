@@ -34,7 +34,6 @@ class ProfileDetailSheet extends StatelessWidget {
     final pal = context.pal;
     final platform = Platforms.of(profile.platformId);
     final accent = Platforms.visibleColor(profile.platformId, pal.isDark);
-    final solvedOnly = profile.platformId.isSolvedOnly;
     final bottom = MediaQuery.paddingOf(context).bottom;
 
     Widget sectionCard(String title, Widget child) => Padding(
@@ -101,7 +100,7 @@ class ProfileDetailSheet extends StatelessWidget {
                         platform.name.toUpperCase(),
                         style: AppText.ui(
                           size: 13,
-                          weight: FontWeight.w800,
+                          weight: FontWeight.w700,
                           letterSpacing: 2,
                           color: accent,
                         ),
@@ -114,7 +113,7 @@ class ProfileDetailSheet extends StatelessWidget {
                         textAlign: TextAlign.center,
                         style: AppText.ui(
                           size: 32,
-                          weight: FontWeight.w900,
+                          weight: FontWeight.w700,
                           height: 38 / 32,
                           letterSpacing: -0.5,
                           color: pal.onSurface,
@@ -189,22 +188,17 @@ class ProfileDetailSheet extends StatelessWidget {
                           child: Column(
                             children: [
                               Text(
-                                (solvedOnly ? 'Problems Solved' : 'Current Rating')
-                                    .toUpperCase(),
+                                'CURRENT RATING',
                                 style: AppText.ui(
                                   size: 12,
-                                  weight: FontWeight.w800,
+                                  weight: FontWeight.w700,
                                   letterSpacing: 1,
                                   color: pal.onSurfaceVariant,
                                 ),
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                solvedOnly
-                                    ? formatInt(profile.problemsSolved)
-                                    : (profile.hasRating
-                                        ? '${profile.rating}'
-                                        : '—'),
+                                profile.hasRating ? '${profile.rating}' : '—',
                                 style: AppText.monoStyle(
                                   size: 52,
                                   height: 60 / 52,
@@ -212,7 +206,7 @@ class ProfileDetailSheet extends StatelessWidget {
                                   color: accent,
                                 ),
                               ),
-                              if (!solvedOnly && profile.maxRating > 0)
+                              if (profile.maxRating > 0)
                                 Container(
                                   margin: const EdgeInsets.only(top: 8),
                                   padding: const EdgeInsets.symmetric(
@@ -231,39 +225,33 @@ class ProfileDetailSheet extends StatelessWidget {
                           ),
                         ),
                       ),
-                      if (!solvedOnly) ...[
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            if (profile.platformId != PlatformId.topcoder) ...[
-                              Expanded(
-                                child: _MiniStat(
-                                  label: 'Solved',
-                                  value: formatInt(profile.problemsSolved),
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                            ],
-                            Expanded(
-                              child: _MiniStat(
-                                label: 'Contests',
-                                value: formatInt(profile.totalContests),
-                              ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _MiniStat(
+                              label: 'Solved',
+                              value: formatInt(profile.problemsSolved),
                             ),
-                          ],
-                        ),
-                      ],
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: _MiniStat(
+                              label: 'Contests',
+                              value: formatInt(profile.totalContests),
+                            ),
+                          ),
+                        ],
+                      ),
                     ],
                   ),
                 ),
 
-                if (!solvedOnly) ...[
-                  sectionCard('Rating History', RatingChart(profile: profile)),
-                  sectionCard(
-                    'Past Contests',
-                    ContestHistory(profile: profile),
-                  ),
-                ],
+                sectionCard('Rating History', RatingChart(profile: profile)),
+                sectionCard(
+                  'Past Contests',
+                  ContestHistory(profile: profile),
+                ),
               ],
             ),
           ),

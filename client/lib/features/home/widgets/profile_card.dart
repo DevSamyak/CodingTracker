@@ -24,15 +24,10 @@ class ProfileCard extends StatelessWidget {
     final pal = context.pal;
     final platform = Platforms.of(profile.platformId);
     final style = ProfileCardStyle.of(profile.platformId);
-    final solvedOnly = profile.platformId.isSolvedOnly;
-
-    final String hero = solvedOnly
-        ? '${profile.problemsSolved}'
-        : (profile.hasRating ? '${profile.rating}' : '—');
-    final String unit = solvedOnly ? 'SOLVED' : 'RATING';
-    final String rank = solvedOnly ? 'Solved' : (profile.rank ?? '');
-    final int peak = solvedOnly ? 0 : profile.maxRating;
-    final bool solvedInFooter = !solvedOnly;
+    final hero = profile.hasRating ? '${profile.rating}' : '—';
+    const unit = 'RATING';
+    final rank = profile.rank ?? '';
+    final peak = profile.maxRating;
 
     const white = Colors.white;
     final white80 = const Color.fromRGBO(255, 255, 255, 0.8);
@@ -108,7 +103,7 @@ class ProfileCard extends StatelessWidget {
                                   overflow: TextOverflow.ellipsis,
                                   style: AppText.ui(
                                     size: 11,
-                                    weight: FontWeight.w900,
+                                    weight: FontWeight.w700,
                                     letterSpacing: 0.6,
                                     color: white,
                                   ),
@@ -157,7 +152,7 @@ class ProfileCard extends StatelessWidget {
                             unit,
                             style: AppText.ui(
                               size: 11,
-                              weight: FontWeight.w900,
+                              weight: FontWeight.w700,
                               letterSpacing: 0.8,
                               color: white80,
                             ),
@@ -176,7 +171,7 @@ class ProfileCard extends StatelessWidget {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.verified_user_rounded, size: 12, color: white),
+                              const Icon(Icons.verified_user_rounded, size: 12, color: white),
                               const SizedBox(width: 4),
                               ConstrainedBox(
                                 constraints:
@@ -187,7 +182,7 @@ class ProfileCard extends StatelessWidget {
                                   overflow: TextOverflow.ellipsis,
                                   style: AppText.ui(
                                     size: 11,
-                                    weight: FontWeight.w800,
+                                    weight: FontWeight.w700,
                                     color: white,
                                   ),
                                 ),
@@ -218,7 +213,7 @@ class ProfileCard extends StatelessWidget {
                             overflow: TextOverflow.ellipsis,
                             style: AppText.ui(
                               size: 13,
-                              weight: FontWeight.w800,
+                              weight: FontWeight.w700,
                               color: const Color.fromRGBO(255, 255, 255, 0.95),
                             ),
                           ),
@@ -227,7 +222,7 @@ class ProfileCard extends StatelessWidget {
                         if (peak > 0)
                           _StatPill(
                               label: 'PEAK', value: '$peak', bg: style.pillBg)
-                        else if (solvedInFooter && profile.problemsSolved > 0)
+                        else if (profile.problemsSolved > 0)
                           _StatPill(
                             label: 'SOLVED',
                             value: formatInt(profile.problemsSolved),
@@ -265,7 +260,7 @@ class _StatPill extends StatelessWidget {
             label,
             style: AppText.ui(
               size: 9,
-              weight: FontWeight.w900,
+              weight: FontWeight.w700,
               letterSpacing: 0.5,
               color: const Color.fromRGBO(255, 255, 255, 0.8),
             ),

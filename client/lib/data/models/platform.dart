@@ -5,10 +5,7 @@ enum PlatformId {
   codeforces,
   leetcode,
   codechef,
-  atcoder,
-  geeksforgeeks,
-  topcoder,
-  hackerrank;
+  atcoder;
 
   static PlatformId? tryParse(String? value) {
     for (final p in PlatformId.values) {
@@ -16,10 +13,6 @@ enum PlatformId {
     }
     return null;
   }
-
-  /// GeeksforGeeks and HackerRank have no rating, only a solved count.
-  bool get isSolvedOnly =>
-      this == PlatformId.geeksforgeeks || this == PlatformId.hackerrank;
 }
 
 class PlatformInfo {
@@ -42,55 +35,34 @@ class PlatformInfo {
 class Platforms {
   const Platforms._();
 
-  static final Map<PlatformId, PlatformInfo> _info = {
+  static const Map<PlatformId, PlatformInfo> _info = {
     PlatformId.codeforces: PlatformInfo(
       id: PlatformId.codeforces,
       name: 'Codeforces',
       icon: Icons.data_object_rounded,
-      color: const Color(0xFF1F8DD6),
+      color: Color(0xFF1F8DD6),
       baseUrl: 'https://codeforces.com',
     ),
     PlatformId.leetcode: PlatformInfo(
       id: PlatformId.leetcode,
       name: 'LeetCode',
       icon: Icons.code_rounded,
-      color: const Color(0xFFFFA116),
+      color: Color(0xFFFFA116),
       baseUrl: 'https://leetcode.com',
     ),
     PlatformId.codechef: PlatformInfo(
       id: PlatformId.codechef,
       name: 'CodeChef',
       icon: Icons.restaurant_rounded,
-      color: const Color(0xFF5B4638),
+      color: Color(0xFF5B4638),
       baseUrl: 'https://www.codechef.com',
     ),
     PlatformId.atcoder: PlatformInfo(
       id: PlatformId.atcoder,
       name: 'AtCoder',
       icon: Icons.abc_rounded,
-      color: const Color(0xFFFFFFFF),
+      color: Color(0xFFFFFFFF),
       baseUrl: 'https://atcoder.jp',
-    ),
-    PlatformId.geeksforgeeks: PlatformInfo(
-      id: PlatformId.geeksforgeeks,
-      name: 'GeeksforGeeks',
-      icon: Icons.integration_instructions_outlined,
-      color: const Color(0xFF2F8D46),
-      baseUrl: 'https://geeksforgeeks.org',
-    ),
-    PlatformId.topcoder: PlatformInfo(
-      id: PlatformId.topcoder,
-      name: 'TopCoder',
-      icon: Icons.data_array_rounded,
-      color: const Color(0xFFF91216),
-      baseUrl: 'https://topcoder.com',
-    ),
-    PlatformId.hackerrank: PlatformInfo(
-      id: PlatformId.hackerrank,
-      name: 'HackerRank',
-      icon: Icons.data_object_rounded,
-      color: const Color(0xFF2EC866),
-      baseUrl: 'https://hackerrank.com',
     ),
   };
 
@@ -130,12 +102,6 @@ class ProfileCardStyle {
           bg: Color(0xFF1E293B),
           pillBg: Color.fromRGBO(255, 255, 255, 0.16),
         );
-      case PlatformId.geeksforgeeks:
-        return const ProfileCardStyle(bg: Color(0xFF059669), pillBg: _pill);
-      case PlatformId.hackerrank:
-        return const ProfileCardStyle(bg: Color(0xFF0D9488), pillBg: _pill);
-      case PlatformId.topcoder:
-        return const ProfileCardStyle(bg: Color(0xFF4F46E5), pillBg: _pill);
     }
   }
 }

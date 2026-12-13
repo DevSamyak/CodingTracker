@@ -56,7 +56,7 @@ class SyncedChip extends StatelessWidget {
             isStale ? '$label (cached)' : label,
             style: AppText.ui(
               size: 10,
-              weight: FontWeight.w800,
+              weight: FontWeight.w700,
               color: pal.onSurfaceVariant,
             ),
           ),

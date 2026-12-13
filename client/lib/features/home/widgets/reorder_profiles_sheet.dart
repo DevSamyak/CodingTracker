@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_palette.dart';
 import '../../../core/theme/app_text.dart';
-import '../../../core/utils/haptics.dart';
 import '../../../core/widgets/k_widgets.dart';
 import '../../../core/widgets/scale_pressable.dart';
 import '../../../data/models/platform.dart';
@@ -39,7 +39,7 @@ class _ReorderSheetState extends ConsumerState<_ReorderSheet> {
 
   void _swap(int a, int b) {
     if (b < 0 || b >= _items.length) return;
-    Haptics.light();
+    HapticFeedback.lightImpact();
     setState(() {
       final tmp = _items[a];
       _items[a] = _items[b];
@@ -69,7 +69,7 @@ class _ReorderSheetState extends ConsumerState<_ReorderSheet> {
                   'Reorder Cards',
                   style: AppText.ui(
                     size: 17,
-                    weight: FontWeight.w800,
+                    weight: FontWeight.w700,
                     letterSpacing: -0.2,
                     color: pal.onSurface,
                   ),

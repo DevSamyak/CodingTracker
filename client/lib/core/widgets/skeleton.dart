@@ -50,13 +50,11 @@ class _SkeletonState extends State<Skeleton>
 }
 
 class _SkeletonBlock extends StatelessWidget {
-  const _SkeletonBlock({required this.child, this.width, this.height, this.radius = 22});
+  const _SkeletonBlock({required this.child, this.width, this.height});
 
   final Widget child;
   final double? width;
   final double? height;
-  final double radius;
-
   @override
   Widget build(BuildContext context) {
     final dark = context.pal.isDark;
@@ -66,7 +64,7 @@ class _SkeletonBlock extends StatelessWidget {
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         color: dark ? const Color(0x0AFFFFFF) : const Color(0x08000000),
-        borderRadius: BorderRadius.circular(radius),
+        borderRadius: BorderRadius.circular(22),
       ),
       child: child,
     );

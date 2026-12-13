@@ -11,7 +11,6 @@ import '../settings/settings_provider.dart';
 class ContestsState {
   const ContestsState({
     this.contests = const [],
-    this.warnings = const [],
     this.isLoading = false,
     this.error,
     this.lastSyncTime,
@@ -20,7 +19,6 @@ class ContestsState {
   });
 
   final List<Contest> contests;
-  final List<ProviderWarning> warnings;
   final bool isLoading;
   final String? error;
   final DateTime? lastSyncTime;
@@ -29,7 +27,6 @@ class ContestsState {
 
   ContestsState copyWith({
     List<Contest>? contests,
-    List<ProviderWarning>? warnings,
     bool? isLoading,
     String? error,
     bool clearError = false,
@@ -39,7 +36,6 @@ class ContestsState {
   }) =>
       ContestsState(
         contests: contests ?? this.contests,
-        warnings: warnings ?? this.warnings,
         isLoading: isLoading ?? this.isLoading,
         error: clearError ? null : (error ?? this.error),
         lastSyncTime: lastSyncTime ?? this.lastSyncTime,
@@ -67,15 +63,6 @@ class ContestsNotifier extends Notifier<ContestsState> {
         isStale: _store.getBool(_staleKey),
       );
 
-  /// Show cached contests immediately and refresh in the background.
-  Future<void> load() async {
-    if (state.contests.isNotEmpty) {
-      sync(); // intentionally not awaited
-    } else {
-      await sync();
-    }
-  }
-
   Future<void> sync({bool force = false}) async {
     if (_syncing) return;
     _syncing = true;
@@ -96,7 +83,6 @@ class ContestsNotifier extends Notifier<ContestsState> {
 
       state = state.copyWith(
         contests: upcoming,
-        warnings: res.warnings,
         isLoading: false,
         lastSyncTime: syncedAt,
         degradedProviders: degraded,
@@ -108,18 +94,19 @@ class ContestsNotifier extends Notifier<ContestsState> {
               enabled: ref.read(settingsProvider).notificationsEnabled,
             );
       } catch (e) {
-        debugPrint('Failed to schedule notifications: $e');
+        if (kDebugMode) debugPrint('Failed to schedule notifications: $e');
       }
-    } on ApiException catch (e) {
-      if (e.code == 'rate_limited') {
+    } catch (e) {
+      if (e is ApiException && e.code == 'rate_limited') {
         state = state.copyWith(isLoading: false, error: e.message);
       } else {
+        state = state.copyWith(
+          isLoading: false,
+          error: e is ApiException ? e.message : 'Could not refresh the contest schedule.',
+          isStale: true,
+        );
         await _store.setBool(_staleKey, true);
-        state = state.copyWith(isLoading: false, error: e.message, isStale: true);
       }
-    } catch (_) {
-      await _store.setBool(_staleKey, true);
-      state = state.copyWith(isLoading: false, isStale: true);
     } finally {
       _syncing = false;
     }

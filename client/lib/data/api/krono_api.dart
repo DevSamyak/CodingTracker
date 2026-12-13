@@ -67,42 +67,24 @@ class KronoApi {
 
   // ---------------------------------------------------------------- helpers
 
-  Future<Map<String, dynamic>> _getMap(
+  Future<Map<String, dynamic>> _request(
     String path, {
+    String method = 'GET',
     Map<String, dynamic>? query,
-  }) async {
-    try {
-      final res = await _dio.get<dynamic>(path, queryParameters: query);
-      return _asMap(res.data);
-    } on DioException catch (e) {
-      throw _mapError(e);
-    } on FormatException {
-      throw const ApiException('Unexpected response from the server.',
-          code: 'unknown');
-    }
-  }
-
-  Future<Map<String, dynamic>> _sendMap(
-    String method,
-    String path, {
     Object? data,
   }) async {
     try {
-      final res = method == 'PATCH'
-          ? await _dio.patch<dynamic>(path, data: data)
-          : await _dio.post<dynamic>(path, data: data);
-      return _asMap(res.data);
+      final response = await _dio.request<dynamic>(
+        path,
+        options: Options(method: method),
+        queryParameters: query,
+        data: data,
+      );
+      if (response.data case final Map<String, dynamic> json) return json;
+      throw const ApiException('Unexpected response from the server.', code: 'unknown');
     } on DioException catch (e) {
       throw _mapError(e);
-    } on FormatException {
-      throw const ApiException('Unexpected response from the server.',
-          code: 'unknown');
     }
-  }
-
-  Map<String, dynamic> _asMap(dynamic data) {
-    if (data is Map<String, dynamic>) return data;
-    throw const FormatException('Expected a JSON object');
   }
 
   ApiException _mapError(DioException e) {
@@ -164,7 +146,7 @@ class KronoApi {
     String handle, {
     bool force = false,
   }) async {
-    final json = await _getMap(
+    final json = await _request(
       _profilePath(platform, handle),
       query: force ? const {'force': true} : null,
     );
@@ -180,52 +162,48 @@ class KronoApi {
     if (items.isEmpty) {
       return const BatchSyncResponse(results: []);
     }
-    try {
-      final res = await _dio.post<dynamic>(
-        '/api/v1/profiles/batch',
-        queryParameters: force ? const {'force': true} : null,
-        data: {
-          'items': [
-            for (final i in items)
-              {'platformId': i.platform.name, 'handle': i.handle},
-          ],
-        },
-      );
-      final map = _asMap(res.data);
-      final out = <BatchResult>[];
-      for (final raw in (map['results'] as List? ?? const [])) {
-        if (raw is! Map<String, dynamic>) continue;
-        UnifiedProfile? profile;
-        if (raw['profile'] is Map<String, dynamic>) {
-          try {
-            profile =
-                UnifiedProfile.fromJson(raw['profile'] as Map<String, dynamic>);
-          } catch (_) {}
+    final map = await _request(
+      '/api/v1/profiles/batch',
+      method: 'POST',
+      query: force ? const {'force': true} : null,
+      data: {
+        'items': [
+          for (final i in items)
+            {'platformId': i.platform.name, 'handle': i.handle},
+        ],
+      },
+    );
+    final out = <BatchResult>[];
+    for (final raw in (map['results'] as List? ?? const [])) {
+      if (raw is! Map<String, dynamic>) continue;
+      UnifiedProfile? profile;
+      if (raw['profile'] case final Map<String, dynamic> data) {
+        try {
+          profile = UnifiedProfile.fromJson(data);
+        } on FormatException {
+          // Keep the cached profile when one batch entry is invalid.
+        } on TypeError {
+          // Missing or invalid required fields affect only this entry.
         }
-        out.add(
-          BatchResult(
-            platformId: PlatformId.tryParse(raw['platformId'] as String?),
-            handle: raw['handle']?.toString() ?? '',
-            profile: profile,
-            error: raw['error']?.toString(),
-          ),
-        );
       }
-      final rawDegraded = map['degradedProviders'];
-      return BatchSyncResponse(
-        results: out,
-        degradedProviders: rawDegraded is List
-            ? rawDegraded.map((e) => e.toString()).toList()
-            : const [],
-        stale: map['stale'] as bool? ?? false,
-        syncedAt: DateTime.tryParse(map['syncedAt']?.toString() ?? ''),
+      out.add(
+        BatchResult(
+          platformId: PlatformId.tryParse(raw['platformId'] as String?),
+          handle: raw['handle']?.toString() ?? '',
+          profile: profile,
+          error: raw['error']?.toString(),
+        ),
       );
-    } on DioException catch (e) {
-      throw _mapError(e);
-    } on FormatException {
-      throw const ApiException('Unexpected response from the server.',
-          code: 'unknown');
     }
+    final rawDegraded = map['degradedProviders'];
+    return BatchSyncResponse(
+      results: out,
+      degradedProviders: rawDegraded is List
+          ? rawDegraded.map((e) => e.toString()).toList()
+          : const [],
+      stale: map['stale'] as bool? ?? false,
+      syncedAt: DateTime.tryParse(map['syncedAt']?.toString() ?? ''),
+    );
   }
 
   /// Refreshes many profiles in one round trip. A failing item gets an [error]
@@ -240,7 +218,7 @@ class KronoApi {
 
   Future<List<RatingPoint>> ratingHistory(
       PlatformId platform, String handle) async {
-    final json = await _getMap(_profilePath(platform, handle, '/rating-history'));
+    final json = await _request(_profilePath(platform, handle, '/rating-history'));
     return (json['points'] as List? ?? const [])
         .whereType<Map<String, dynamic>>()
         .map(RatingPoint.fromJson)
@@ -253,7 +231,7 @@ class KronoApi {
     String handle, {
     int limit = 20,
   }) async {
-    final json = await _getMap(
+    final json = await _request(
       _profilePath(platform, handle, '/contest-history'),
       query: {'limit': limit},
     );
@@ -269,7 +247,7 @@ class KronoApi {
     String handle, {
     int limit = 500,
   }) async {
-    final json = await _getMap(
+    final json = await _request(
       _profilePath(platform, handle, '/activity'),
       query: {
         'tzOffsetMinutes': DateTime.now().timeZoneOffset.inMinutes,
@@ -295,7 +273,7 @@ class KronoApi {
     if (force) {
       query['force'] = true;
     }
-    final json = await _getMap(
+    final json = await _request(
       '/api/v1/contests',
       query: query.isEmpty ? null : query,
     );
@@ -303,35 +281,15 @@ class KronoApi {
   }
 
   Future<PotdResponse> potd() async {
-    final json = await _getMap('/api/v1/potd');
+    final json = await _request('/api/v1/potd');
     return PotdResponse.fromJson(json);
   }
 
-  Future<Map<String, dynamic>> registerNotificationDevice({
-    required String token,
-    String? deviceId,
-    required String timezone,
-    required List<PlatformId> platforms,
-    String? quietStart,
-    String? quietEnd,
-    required String tone,
-    int dailyCap = 3,
+  Map<String, dynamic> _activityPayload(
     List<({PlatformId platform, String handle})>? handles,
     List<({PlatformId platform, String handle, int? lastRating})>? rivals,
     bool? streakActiveToday,
-  }) {
-    return _sendMap(
-      'POST',
-      '/api/v1/notifications/register-device',
-      data: {
-        'token': token,
-        if (deviceId != null) 'deviceId': deviceId,
-        'timezone': timezone,
-        'platforms': [for (final p in platforms) p.name],
-        'quietStart': quietStart,
-        'quietEnd': quietEnd,
-        'tone': tone,
-        'dailyCap': dailyCap,
+  ) => {
         if (handles != null)
           'handles': [
             for (final h in handles)
@@ -347,6 +305,34 @@ class KronoApi {
               },
           ],
         if (streakActiveToday != null) 'streakActiveToday': streakActiveToday,
+      };
+
+  Future<Map<String, dynamic>> registerNotificationDevice({
+    required String token,
+    String? deviceId,
+    required String timezone,
+    required List<PlatformId> platforms,
+    String? quietStart,
+    String? quietEnd,
+    required String tone,
+    int dailyCap = 3,
+    List<({PlatformId platform, String handle})>? handles,
+    List<({PlatformId platform, String handle, int? lastRating})>? rivals,
+    bool? streakActiveToday,
+  }) {
+    return _request(
+      '/api/v1/notifications/register-device',
+      method: 'POST',
+      data: {
+        'token': token,
+        if (deviceId != null) 'deviceId': deviceId,
+        'timezone': timezone,
+        'platforms': [for (final p in platforms) p.name],
+        'quietStart': quietStart,
+        'quietEnd': quietEnd,
+        'tone': tone,
+        'dailyCap': dailyCap,
+        ..._activityPayload(handles, rivals, streakActiveToday),
       },
     );
   }
@@ -364,9 +350,9 @@ class KronoApi {
     List<({PlatformId platform, String handle, int? lastRating})>? rivals,
     bool? streakActiveToday,
   }) {
-    return _sendMap(
-      'PATCH',
+    return _request(
       '/api/v1/notifications/preferences',
+      method: 'PATCH',
       data: {
         'token': token,
         if (timezone != null) 'timezone': timezone,
@@ -376,21 +362,7 @@ class KronoApi {
         if (clearQuietHours) 'clearQuietHours': true,
         if (tone != null) 'tone': tone,
         if (dailyCap != null) 'dailyCap': dailyCap,
-        if (handles != null)
-          'handles': [
-            for (final h in handles)
-              {'platformId': h.platform.name, 'handle': h.handle},
-          ],
-        if (rivals != null)
-          'rivals': [
-            for (final r in rivals)
-              {
-                'platformId': r.platform.name,
-                'handle': r.handle,
-                if (r.lastRating != null) 'lastRating': r.lastRating,
-              },
-          ],
-        if (streakActiveToday != null) 'streakActiveToday': streakActiveToday,
+        ..._activityPayload(handles, rivals, streakActiveToday),
       },
     );
   }
@@ -401,9 +373,9 @@ class KronoApi {
     required String contestId,
     bool forceRegenerate = false,
   }) async {
-    final json = await _sendMap(
-      'POST',
+    final json = await _request(
       '/api/v1/coach/contest-review',
+      method: 'POST',
       data: {
         'platformId': platform.name,
         'handle': handle.trim(),

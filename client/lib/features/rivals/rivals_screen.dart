@@ -1,11 +1,11 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/app_palette.dart';
 import '../../core/theme/app_text.dart';
-import '../../core/utils/haptics.dart';
 import '../../core/widgets/dialog_shell.dart';
 import '../../core/widgets/k_widgets.dart';
 import '../../core/widgets/scale_pressable.dart';
@@ -16,14 +16,6 @@ import '../shared/toast_provider.dart';
 import 'rivals_provider.dart';
 
 /// Platforms that have ratings, hence a meaningful leaderboard.
-const List<PlatformId> _rivalPlatforms = [
-  PlatformId.codeforces,
-  PlatformId.leetcode,
-  PlatformId.codechef,
-  PlatformId.atcoder,
-  PlatformId.topcoder,
-];
-
 final RegExp _handlePattern = RegExp(r'^[A-Za-z0-9_.\-]{1,64}$');
 
 class _Entry {
@@ -109,7 +101,7 @@ class _RivalsScreenState extends ConsumerState<RivalsScreen> {
   Future<void> _refresh() => ref.read(rivalsProvider.notifier).refresh();
 
   void _confirmRemove(_Entry user) {
-    Haptics.light();
+    HapticFeedback.lightImpact();
     showKronoDialog<void>(
       context: context,
       radius: 24,
@@ -125,7 +117,7 @@ class _RivalsScreenState extends ConsumerState<RivalsScreen> {
                 'Remove Rival',
                 style: AppText.ui(
                   size: 18,
-                  weight: FontWeight.w900,
+                  weight: FontWeight.w700,
                   color: pal.onSurface,
                 ),
               ),
@@ -158,7 +150,7 @@ class _RivalsScreenState extends ConsumerState<RivalsScreen> {
                       'Remove',
                       style: AppText.ui(
                         size: 14,
-                        weight: FontWeight.w800,
+                        weight: FontWeight.w700,
                         color: pal.error,
                       ),
                     ),
@@ -173,7 +165,7 @@ class _RivalsScreenState extends ConsumerState<RivalsScreen> {
   }
 
   void _showAddDialog() {
-    Haptics.light();
+    HapticFeedback.lightImpact();
     showKronoDialog<void>(
       context: context,
       builder: (ctx) => _AddRivalDialog(initialPlatform: _active),
@@ -218,7 +210,7 @@ class _RivalsScreenState extends ConsumerState<RivalsScreen> {
                           'STANDINGS & HEAD-TO-HEAD',
                           style: AppText.ui(
                             size: 10,
-                            weight: FontWeight.w900,
+                            weight: FontWeight.w700,
                             letterSpacing: 0.5,
                             color: pal.onSurfaceVariant,
                           ),
@@ -231,7 +223,7 @@ class _RivalsScreenState extends ConsumerState<RivalsScreen> {
                     'Rivals',
                     style: AppText.ui(
                       size: 34,
-                      weight: FontWeight.w900,
+                      weight: FontWeight.w700,
                       letterSpacing: -1,
                       color: pal.onSurface,
                     ),
@@ -255,7 +247,7 @@ class _RivalsScreenState extends ConsumerState<RivalsScreen> {
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
           child: PlatformSelector(
-            platforms: _rivalPlatforms,
+            platforms: PlatformId.values,
             selected: _active,
             showAll: false,
             onSelect: (p) {
@@ -324,7 +316,7 @@ class _EmptyRivals extends StatelessWidget {
             'No competitors yet',
             style: AppText.ui(
               size: 16,
-              weight: FontWeight.w800,
+              weight: FontWeight.w700,
               color: pal.onSurface,
             ),
           ),
@@ -391,7 +383,7 @@ class _MatchupCard extends StatelessWidget {
                 _initials(user.username),
                 style: AppText.ui(
                   size: 16,
-                  weight: FontWeight.w900,
+                  weight: FontWeight.w700,
                   color: initialsColor,
                 ),
               ),
@@ -405,7 +397,7 @@ class _MatchupCard extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: AppText.ui(
                   size: 13,
-                  weight: FontWeight.w800,
+                  weight: FontWeight.w700,
                   color: pal.onSurface,
                 ),
               ),
@@ -420,7 +412,7 @@ class _MatchupCard extends StatelessWidget {
               role,
               style: AppText.ui(
                 size: 9,
-                weight: FontWeight.w900,
+                weight: FontWeight.w700,
                 letterSpacing: 0.5,
                 color: roleColor,
               ),
@@ -444,7 +436,7 @@ class _MatchupCard extends StatelessWidget {
                   'HEAD-TO-HEAD MATCHUP',
                   style: AppText.ui(
                     size: 10,
-                    weight: FontWeight.w900,
+                    weight: FontWeight.w700,
                     letterSpacing: 0.8,
                     color: pal.onSurfaceVariant,
                   ),
@@ -468,7 +460,7 @@ class _MatchupCard extends StatelessWidget {
                         platform.name,
                         style: AppText.ui(
                           size: 10,
-                          weight: FontWeight.w800,
+                          weight: FontWeight.w700,
                           color: pal.onSurfaceVariant,
                         ),
                       ),
@@ -505,7 +497,7 @@ class _MatchupCard extends StatelessWidget {
                           'VS',
                           style: AppText.ui(
                             size: 12,
-                            weight: FontWeight.w900,
+                            weight: FontWeight.w700,
                             letterSpacing: 0.5,
                             color: pal.onSurface,
                           ),
@@ -607,7 +599,7 @@ class _StandingCard extends StatelessWidget {
                             overflow: TextOverflow.ellipsis,
                             style: AppText.ui(
                               size: 14,
-                              weight: FontWeight.w800,
+                              weight: FontWeight.w700,
                               color: pal.onSurface,
                             ),
                           ),
@@ -625,7 +617,7 @@ class _StandingCard extends StatelessWidget {
                               'YOU',
                               style: AppText.ui(
                                 size: 9,
-                                weight: FontWeight.w900,
+                                weight: FontWeight.w700,
                                 color: pal.onSurface,
                               ),
                             ),
@@ -748,13 +740,13 @@ class _AddRivalDialogState extends ConsumerState<_AddRivalDialog> {
             'Add a Competitor',
             style: AppText.ui(
               size: 20,
-              weight: FontWeight.w900,
+              weight: FontWeight.w700,
               color: pal.onSurface,
             ),
           ),
           const SizedBox(height: 16),
           PlatformSelector(
-            platforms: _rivalPlatforms,
+            platforms: PlatformId.values,
             selected: _platform,
             showAll: false,
             onSelect: (p) {

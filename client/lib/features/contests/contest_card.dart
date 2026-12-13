@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/app_palette.dart';
 import '../../core/theme/app_text.dart';
 import '../../core/utils/format.dart';
-import '../../core/utils/haptics.dart';
 import '../../core/utils/links.dart';
 import '../../core/widgets/k_widgets.dart';
 import '../../core/widgets/scale_pressable.dart';
@@ -22,7 +22,7 @@ class ContestCard extends ConsumerWidget {
   final Contest contest;
 
   Future<void> _toggleReminder(WidgetRef ref) async {
-    Haptics.medium();
+    HapticFeedback.mediumImpact();
     final result = await ref
         .read(contestsProvider.notifier)
         .toggleReminder(contest.id, !contest.reminderSet);
@@ -88,7 +88,7 @@ class ContestCard extends ConsumerWidget {
                             overflow: TextOverflow.ellipsis,
                             style: AppText.ui(
                               size: 11,
-                              weight: FontWeight.w800,
+                              weight: FontWeight.w700,
                               letterSpacing: 0.5,
                               color: pal.onSurfaceVariant,
                             ),
@@ -113,7 +113,7 @@ class ContestCard extends ConsumerWidget {
                           'LIVE NOW',
                           style: AppText.ui(
                             size: 10,
-                            weight: FontWeight.w900,
+                            weight: FontWeight.w700,
                             letterSpacing: 0.5,
                             color: const Color(0xFFEF4444),
                           ),
@@ -151,7 +151,7 @@ class ContestCard extends ConsumerWidget {
                 overflow: TextOverflow.ellipsis,
                 style: AppText.ui(
                   size: 15,
-                  weight: FontWeight.w800,
+                  weight: FontWeight.w700,
                   height: 21 / 15,
                   color: pal.onSurface,
                 ),

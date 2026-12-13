@@ -1,13 +1,13 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/theme/accent_palette.dart';
 import '../../core/theme/app_palette.dart';
 import '../../core/theme/app_text.dart';
-import '../../core/utils/haptics.dart';
 import '../../core/widgets/dialog_shell.dart';
 import '../../core/widgets/k_widgets.dart';
 import '../../core/widgets/scale_pressable.dart';
@@ -57,7 +57,7 @@ class SettingsScreen extends ConsumerWidget {
                   'Settings',
                   style: AppText.ui(
                     size: 28,
-                    weight: FontWeight.w900,
+                    weight: FontWeight.w700,
                     letterSpacing: -0.8,
                     color: pal.onSurface,
                   ),
@@ -85,7 +85,7 @@ class SettingsScreen extends ConsumerWidget {
                           description: 'High contrast OLED-friendly surfaces',
                           value: theme.isDark,
                           onChanged: (v) {
-                            Haptics.light();
+                            HapticFeedback.lightImpact();
                             ref.read(themeProvider.notifier).setDark(v);
                           },
                         ),
@@ -94,7 +94,7 @@ class SettingsScreen extends ConsumerWidget {
                           'Accent Color Palette',
                           style: AppText.ui(
                             size: 13,
-                            weight: FontWeight.w800,
+                            weight: FontWeight.w700,
                             color: pal.onSurface,
                           ),
                         ),
@@ -107,7 +107,7 @@ class SettingsScreen extends ConsumerWidget {
                                 accent: accent,
                                 selected: theme.accent == accent,
                                 onTap: () {
-                                  Haptics.light();
+                                  HapticFeedback.lightImpact();
                                   ref.read(themeProvider.notifier).setAccent(accent);
                                 },
                               ),
@@ -134,7 +134,7 @@ class SettingsScreen extends ConsumerWidget {
                           description: 'Push notifications before contest start',
                           value: settings.notificationsEnabled,
                           onChanged: (v) {
-                            Haptics.light();
+                            HapticFeedback.lightImpact();
                             ref
                                 .read(settingsProvider.notifier)
                                 .toggleNotifications(v);
@@ -145,7 +145,7 @@ class SettingsScreen extends ConsumerWidget {
                           'Platform Alert Channels',
                           style: AppText.ui(
                             size: 13,
-                            weight: FontWeight.w800,
+                            weight: FontWeight.w700,
                             color: pal.onSurface,
                           ),
                         ),
@@ -170,7 +170,7 @@ class SettingsScreen extends ConsumerWidget {
                                     settings.alertPlatforms.contains(p),
                                 onSelected: settings.notificationsEnabled
                                     ? (v) {
-                                        Haptics.light();
+                                        HapticFeedback.lightImpact();
                                         ref
                                             .read(settingsProvider.notifier)
                                             .toggleAlertPlatform(p, v);
@@ -187,7 +187,7 @@ class SettingsScreen extends ConsumerWidget {
                               'Alert Tone',
                               style: AppText.ui(
                                 size: 13,
-                                weight: FontWeight.w800,
+                                weight: FontWeight.w700,
                                 color: pal.onSurface,
                               ),
                             ),
@@ -209,7 +209,7 @@ class SettingsScreen extends ConsumerWidget {
                                     ),
                                     selected: settings.alertTone == tone,
                                     onSelected: (_) {
-                                      Haptics.light();
+                                      HapticFeedback.lightImpact();
                                       ref
                                           .read(settingsProvider.notifier)
                                           .setAlertTone(tone);
@@ -238,7 +238,7 @@ class SettingsScreen extends ConsumerWidget {
                                 'PREVIEW · ${settings.alertTone.name.toUpperCase()}',
                                 style: AppText.ui(
                                   size: 10,
-                                  weight: FontWeight.w900,
+                                  weight: FontWeight.w700,
                                   letterSpacing: 0.7,
                                   color: pal.primary,
                                 ),
@@ -248,7 +248,7 @@ class SettingsScreen extends ConsumerWidget {
                                 settings.previewCopy.title,
                                 style: AppText.ui(
                                   size: 13,
-                                  weight: FontWeight.w800,
+                                  weight: FontWeight.w700,
                                   color: pal.onSurface,
                                 ),
                               ),
@@ -273,7 +273,7 @@ class SettingsScreen extends ConsumerWidget {
                               : 'Mute non-critical alerts overnight',
                           value: settings.quietHoursEnabled,
                           onChanged: (v) {
-                            Haptics.light();
+                            HapticFeedback.lightImpact();
                             ref
                                 .read(settingsProvider.notifier)
                                 .setQuietHours(enabled: v);
@@ -326,7 +326,7 @@ class SettingsScreen extends ConsumerWidget {
                               'Refresh contests when you return to the app',
                           value: settings.backgroundSyncEnabled,
                           onChanged: (v) {
-                            Haptics.light();
+                            HapticFeedback.lightImpact();
                             ref
                                 .read(settingsProvider.notifier)
                                 .toggleBackgroundSync(v);
@@ -377,7 +377,7 @@ class SettingsScreen extends ConsumerWidget {
                                 _AccountRow(
                                   profile: profiles[i],
                                   onRemove: () {
-                                    Haptics.light();
+                                    HapticFeedback.lightImpact();
                                     ref
                                         .read(profilesProvider.notifier)
                                         .removeProfile(profiles[i].id);
@@ -430,7 +430,7 @@ class SettingsScreen extends ConsumerWidget {
                                             overflow: TextOverflow.ellipsis,
                                             style: AppText.ui(
                                               size: 13,
-                                              weight: FontWeight.w800,
+                                              weight: FontWeight.w700,
                                               color: pal.onSurface,
                                             ),
                                           ),
@@ -454,7 +454,7 @@ class SettingsScreen extends ConsumerWidget {
   }
 
   void _showAddDialog(BuildContext context, PlatformId platform) {
-    Haptics.light();
+    HapticFeedback.lightImpact();
     showKronoDialog<void>(
       context: context,
       builder: (_) => _AddProfileDialog(platform: platform),
@@ -481,7 +481,7 @@ class _Section extends StatelessWidget {
               title.toUpperCase(),
               style: AppText.ui(
                 size: 11,
-                weight: FontWeight.w800,
+                weight: FontWeight.w700,
                 letterSpacing: 1.2,
                 color: context.pal.onSurfaceVariant,
               ),
@@ -552,7 +552,7 @@ class _SettingRow extends StatelessWidget {
                   title,
                   style: AppText.ui(
                     size: 15,
-                    weight: FontWeight.w800,
+                    weight: FontWeight.w700,
                     color: pal.onSurface,
                   ),
                 ),
@@ -660,7 +660,7 @@ class _AccountRow extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: AppText.ui(
                     size: 15,
-                    weight: FontWeight.w800,
+                    weight: FontWeight.w700,
                     color: pal.onSurface,
                   ),
                 ),
@@ -726,7 +726,7 @@ class _AddProfileDialogState extends ConsumerState<_AddProfileDialog> {
       return;
     }
     setState(() => _error = null);
-    Haptics.medium();
+    HapticFeedback.mediumImpact();
 
     final err = await ref
         .read(profilesProvider.notifier)
@@ -757,7 +757,7 @@ class _AddProfileDialogState extends ConsumerState<_AddProfileDialog> {
             'Add ${Platforms.of(widget.platform).name}',
             style: AppText.ui(
               size: 20,
-              weight: FontWeight.w900,
+              weight: FontWeight.w700,
               color: pal.onSurface,
             ),
           ),

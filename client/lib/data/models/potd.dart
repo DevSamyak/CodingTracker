@@ -7,7 +7,7 @@ class Potd {
     required this.date,
   });
 
-  final String platform; // "leetcode" | "geeksforgeeks"
+  final String platform;
   final String title;
   final String url;
   final String difficulty; // Easy | Medium | Hard | Unknown | Click to Solve
@@ -31,17 +31,13 @@ class Potd {
 }
 
 class PotdResponse {
-  const PotdResponse({this.leetcode, this.gfg});
+  const PotdResponse({this.leetcode});
 
   final Potd? leetcode;
-  final Potd? gfg;
 
   factory PotdResponse.fromJson(Map<String, dynamic> json) => PotdResponse(
         leetcode: json['leetcode'] is Map<String, dynamic>
             ? Potd.fromJson(json['leetcode'] as Map<String, dynamic>)
-            : null,
-        gfg: json['gfg'] is Map<String, dynamic>
-            ? Potd.fromJson(json['gfg'] as Map<String, dynamic>)
             : null,
       );
 }
