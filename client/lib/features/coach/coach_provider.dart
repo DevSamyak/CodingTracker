@@ -7,6 +7,7 @@ import '../../data/api/api_exception.dart';
 import '../../data/api/krono_api.dart';
 import '../../data/models/coach_report.dart';
 import '../../data/models/platform.dart';
+import 'coach_copy.dart';
 
 typedef CoachRequestKey = ({
   PlatformId platform,
@@ -71,7 +72,10 @@ class LatestCoachSummary {
         handle: r.handle,
         contestId: r.contestId,
         contestName: r.metrics.contestName,
-        headline: r.headline,
+        headline: r.platformId == PlatformId.leetcode
+            ? r.metrics.contestResult?.resultLabel ??
+                'Review your LeetCode result'
+            : contestSummary(r.metrics),
         solvedCount: r.metrics.solvedCount,
         totalProblems: r.metrics.totalProblems,
         savedAt: r.createdAt,
@@ -79,9 +83,8 @@ class LatestCoachSummary {
 
   factory LatestCoachSummary.fromJson(Map<String, dynamic> json) =>
       LatestCoachSummary(
-        platformId:
-            PlatformId.tryParse(json['platformId'] as String?) ??
-                PlatformId.codeforces,
+        platformId: PlatformId.tryParse(json['platformId'] as String?) ??
+            PlatformId.codeforces,
         handle: json['handle']?.toString() ?? '',
         contestId: json['contestId']?.toString() ?? '',
         contestName: json['contestName']?.toString() ?? 'Contest',
@@ -121,7 +124,9 @@ class LatestCoachNotifier extends Notifier<LatestCoachSummary?> {
   Future<void> record(ContestCoachReport report) async {
     final summary = LatestCoachSummary.fromReport(report);
     state = summary;
-    await ref.read(localStoreProvider).setJson(_latestMetaKey, summary.toJson());
+    await ref
+        .read(localStoreProvider)
+        .setJson(_latestMetaKey, summary.toJson());
   }
 }
 
@@ -170,7 +175,7 @@ final upsolveQuestsProvider =
   UpsolveQuestsNotifier.new,
 );
 
-enum CoachAnalysisPhase { idle, loading, loaded, error }
+enum CoachAnalysisPhase { idle, loading, saving, loaded, error }
 
 class CoachAnalysisState {
   const CoachAnalysisState._({
@@ -180,11 +185,13 @@ class CoachAnalysisState {
     this.error,
   });
 
-  const CoachAnalysisState.idle()
-      : this._(phase: CoachAnalysisPhase.idle);
+  const CoachAnalysisState.idle() : this._(phase: CoachAnalysisPhase.idle);
 
   const CoachAnalysisState.loading(CoachRequestKey key)
       : this._(phase: CoachAnalysisPhase.loading, activeKey: key);
+
+  const CoachAnalysisState.saving(CoachRequestKey key)
+      : this._(phase: CoachAnalysisPhase.saving, activeKey: key);
 
   const CoachAnalysisState.loaded(
     CoachRequestKey key,
@@ -208,26 +215,36 @@ class CoachAnalysisState {
   final Object? error;
 
   bool get isIdle => phase == CoachAnalysisPhase.idle;
-  bool get isLoading => phase == CoachAnalysisPhase.loading;
+  bool get isLoading =>
+      phase == CoachAnalysisPhase.loading || phase == CoachAnalysisPhase.saving;
   bool get hasValue => phase == CoachAnalysisPhase.loaded && report != null;
   ContestCoachReport? get valueOrNull => report;
 }
 
 class CoachAnalysisNotifier extends AutoDisposeNotifier<CoachAnalysisState> {
+  int _request = 0;
+
   @override
-  CoachAnalysisState build() => const CoachAnalysisState.idle();
+  CoachAnalysisState build() {
+    ref.onDispose(() => _request++);
+    return const CoachAnalysisState.idle();
+  }
 
   Future<void> _persistLatest(
     CoachRequestKey key,
     ContestCoachReport report,
+    int request,
   ) async {
     final store = ref.read(localStoreProvider);
     await store.setJson(_cacheKey(key), report.toJson());
+    if (request != _request) return;
     await saveCoachHandle(store, report.platformId, report.handle);
+    if (request != _request) return;
     await ref.read(latestCoachSummaryProvider.notifier).record(report);
   }
 
   void resetToIdle() {
+    _request++;
     if (!state.isIdle) {
       state = const CoachAnalysisState.idle();
     }
@@ -238,6 +255,7 @@ class CoachAnalysisNotifier extends AutoDisposeNotifier<CoachAnalysisState> {
     bool forceRegenerate = false,
   }) async {
     if (state.isLoading) return;
+    final request = ++_request;
     state = CoachAnalysisState.loading(key);
 
     try {
@@ -247,12 +265,16 @@ class CoachAnalysisNotifier extends AutoDisposeNotifier<CoachAnalysisState> {
             contestId: key.contestId,
             forceRegenerate: forceRegenerate,
           );
-      final normalized = report.analysisVersion < currentCoachAnalysisVersion
-          ? report.copyWith(analysisVersion: currentCoachAnalysisVersion)
-          : report;
-      await _persistLatest(key, normalized);
-      state = CoachAnalysisState.loaded(key, normalized);
+      if (request != _request) return;
+      state = CoachAnalysisState.saving(key);
+      try {
+        await _persistLatest(key, report, request);
+      } catch (_) {
+        // A failed local write should still leave the live report usable.
+      }
+      if (request == _request) state = CoachAnalysisState.loaded(key, report);
     } catch (err) {
+      if (request != _request) return;
       final isClientError = err is ApiException &&
           err.statusCode != null &&
           err.statusCode! >= 400 &&
@@ -261,18 +283,21 @@ class CoachAnalysisNotifier extends AutoDisposeNotifier<CoachAnalysisState> {
         final raw = ref.read(localStoreProvider).getJson(_cacheKey(key));
         if (raw != null) {
           try {
-            final cached = ContestCoachReport.fromJson({...raw, 'cached': true});
+            final cached =
+                ContestCoachReport.fromJson({...raw, 'cached': true});
             if (cached.analysisVersion >= currentCoachAnalysisVersion) {
               await ref
                   .read(latestCoachSummaryProvider.notifier)
                   .record(cached);
-              state = CoachAnalysisState.loaded(key, cached);
+              if (request == _request) {
+                state = CoachAnalysisState.loaded(key, cached);
+              }
               return;
             }
           } catch (_) {}
         }
       }
-      state = CoachAnalysisState.error(key, err);
+      if (request == _request) state = CoachAnalysisState.error(key, err);
     }
   }
 }

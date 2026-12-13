@@ -1,3 +1,4 @@
+import 'history.dart';
 import 'platform.dart';
 
 class ProblemCandidate {
@@ -19,9 +20,8 @@ class ProblemCandidate {
 
   factory ProblemCandidate.fromJson(Map<String, dynamic> json) =>
       ProblemCandidate(
-        platformId:
-            PlatformId.tryParse(json['platformId'] as String?) ??
-                PlatformId.codeforces,
+        platformId: PlatformId.tryParse(json['platformId'] as String?) ??
+            PlatformId.codeforces,
         problemId: json['problemId']?.toString() ?? '',
         name: json['name']?.toString() ?? 'Problem',
         rating: (json['rating'] as num?)?.toInt(),
@@ -126,8 +126,7 @@ class ProblemAttemptBreakdown {
           for (final v in (json['verdicts'] as List? ?? const [])) v.toString(),
         ],
         timeToAcMinutes: (json['timeToAcMinutes'] as num?)?.toDouble(),
-        penaltyMinutesLost:
-            (json['penaltyMinutesLost'] as num?)?.toInt() ?? 0,
+        penaltyMinutesLost: (json['penaltyMinutesLost'] as num?)?.toInt() ?? 0,
       );
 
   Map<String, dynamic> toJson() => {
@@ -154,6 +153,7 @@ class TopicBandStat {
     required this.solved,
     required this.wrongAttempts,
     required this.accuracyPct,
+    this.mastery,
   });
 
   final String tag;
@@ -162,6 +162,7 @@ class TopicBandStat {
   final int solved;
   final int wrongAttempts;
   final double accuracyPct;
+  final String? mastery;
 
   factory TopicBandStat.fromJson(Map<String, dynamic> json) => TopicBandStat(
         tag: json['tag']?.toString() ?? 'general',
@@ -169,6 +170,7 @@ class TopicBandStat {
         attempted: (json['attempted'] as num?)?.toInt() ?? 0,
         solved: (json['solved'] as num?)?.toInt() ?? 0,
         wrongAttempts: (json['wrongAttempts'] as num?)?.toInt() ?? 0,
+        mastery: json['mastery'] as String?,
         accuracyPct: (json['accuracyPct'] as num?)?.toDouble() ?? 0.0,
       );
 
@@ -178,6 +180,7 @@ class TopicBandStat {
         'attempted': attempted,
         'solved': solved,
         'wrongAttempts': wrongAttempts,
+        if (mastery != null) 'mastery': mastery,
         'accuracyPct': accuracyPct,
       };
 }
@@ -214,8 +217,7 @@ class PerformanceTrend {
         previousSolvedCount: (json['previousSolvedCount'] as num?)?.toInt(),
         deltaSolved: (json['deltaSolved'] as num?)?.toInt(),
         deltaRating: (json['deltaRating'] as num?)?.toInt(),
-        deltaWrongSubmissions:
-            (json['deltaWrongSubmissions'] as num?)?.toInt(),
+        deltaWrongSubmissions: (json['deltaWrongSubmissions'] as num?)?.toInt(),
         summary: json['summary']?.toString() ?? '',
       );
 
@@ -253,7 +255,10 @@ class ContestAutopsyMetrics {
     this.totalPenaltyMinutesLost = 0,
     this.performanceTrend,
     this.nextUnsolvedUpsolveTarget,
+    this.signals,
+    this.contestResult,
     this.weakestTags = const [],
+    this.topicSummary = const [],
     this.topicAccuracyMatrix = const [],
     this.problemBreakdown = const [],
   });
@@ -274,15 +279,19 @@ class ContestAutopsyMetrics {
   final int totalPenaltyMinutesLost;
   final PerformanceTrend? performanceTrend;
   final ProblemCandidate? nextUnsolvedUpsolveTarget;
+  // Absent on legacy reports. Preserve all signal fields for offline viewing.
+  final Map<String, dynamic>? signals;
+  final ContestResult? contestResult;
+  bool get lowDataMode => signals?['lowDataMode'] == true;
   final List<String> weakestTags;
+  final List<TopicBandStat> topicSummary;
   final List<TopicBandStat> topicAccuracyMatrix;
   final List<ProblemAttemptBreakdown> problemBreakdown;
 
   factory ContestAutopsyMetrics.fromJson(Map<String, dynamic> json) =>
       ContestAutopsyMetrics(
-        platformId:
-            PlatformId.tryParse(json['platformId'] as String?) ??
-                PlatformId.codeforces,
+        platformId: PlatformId.tryParse(json['platformId'] as String?) ??
+            PlatformId.codeforces,
         handle: json['handle']?.toString() ?? '',
         contestId: json['contestId']?.toString() ?? '',
         contestName: json['contestName']?.toString() ?? 'Contest',
@@ -308,9 +317,20 @@ class ContestAutopsyMetrics {
                 ? ProblemCandidate.fromJson(
                     json['nextUnsolvedUpsolveTarget'] as Map<String, dynamic>)
                 : null,
+        contestResult: json['contestResult'] is Map<String, dynamic>
+            ? ContestResult.fromJson(
+                json['contestResult'] as Map<String, dynamic>)
+            : null,
+        signals: json['signals'] is Map<String, dynamic>
+            ? json['signals'] as Map<String, dynamic>
+            : null,
         weakestTags: [
           for (final t in (json['weakestTags'] as List? ?? const []))
             t.toString(),
+        ],
+        topicSummary: [
+          for (final item in (json['topicSummary'] as List? ?? const []))
+            if (item is Map<String, dynamic>) TopicBandStat.fromJson(item),
         ],
         topicAccuracyMatrix: [
           for (final item in (json['topicAccuracyMatrix'] as List? ?? const []))
@@ -344,7 +364,10 @@ class ContestAutopsyMetrics {
           'performanceTrend': performanceTrend!.toJson(),
         if (nextUnsolvedUpsolveTarget != null)
           'nextUnsolvedUpsolveTarget': nextUnsolvedUpsolveTarget!.toJson(),
+        if (signals != null) 'signals': signals,
+        if (contestResult != null) 'contestResult': contestResult!.toJson(),
         'weakestTags': weakestTags,
+        'topicSummary': [for (final row in topicSummary) row.toJson()],
         'topicAccuracyMatrix': [
           for (final row in topicAccuracyMatrix) row.toJson(),
         ],
@@ -402,9 +425,8 @@ class ContestCoachReport {
 
   factory ContestCoachReport.fromJson(Map<String, dynamic> json) =>
       ContestCoachReport(
-        platformId:
-            PlatformId.tryParse(json['platformId'] as String?) ??
-                PlatformId.codeforces,
+        platformId: PlatformId.tryParse(json['platformId'] as String?) ??
+            PlatformId.codeforces,
         handle: json['handle']?.toString() ?? '',
         contestId: json['contestId']?.toString() ?? '',
         analysisVersion: (json['analysisVersion'] as num?)?.toInt() ?? 1,

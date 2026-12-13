@@ -4,27 +4,56 @@ import '../../../data/models/unified_profile.dart';
 import '../../profile/profile_detail_sheet.dart';
 import 'profile_card.dart';
 
-/// Horizontally scrolling row of [ProfileCard]s; tapping one opens its detail sheet.
-class ProfileCarousel extends StatelessWidget {
-  const ProfileCarousel({super.key, required this.profiles});
+class ProfileCarousel extends StatefulWidget {
+  const ProfileCarousel({
+    super.key,
+    required this.profiles,
+    required this.initialIndex,
+    required this.onChanged,
+  });
 
   final List<UnifiedProfile> profiles;
+  final int initialIndex;
+  final ValueChanged<int> onChanged;
+
+  @override
+  State<ProfileCarousel> createState() => _ProfileCarouselState();
+}
+
+class _ProfileCarouselState extends State<ProfileCarousel> {
+  late final PageController _pages = PageController(
+    initialPage: widget.initialIndex,
+    keepPage: false,
+    viewportFraction: 0.86,
+  );
+
+  @override
+  void dispose() {
+    _pages.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      height: ProfileCard.height + 40, // room for the card's drop shadow
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        clipBehavior: Clip.none,
-        padding: const EdgeInsets.fromLTRB(24, 10, 24, 30),
-        itemCount: profiles.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 20),
-        itemBuilder: (context, i) => ProfileCard(
-          key: ValueKey(profiles[i].id),
-          profile: profiles[i],
-          onTap: () => showProfileDetailSheet(context, profiles[i]),
-        ),
+      height: ProfileCard.height + 40,
+      child: PageView.builder(
+        controller: _pages,
+        onPageChanged: widget.onChanged,
+        itemCount: widget.profiles.length,
+        itemBuilder: (context, index) {
+          final profile = widget.profiles[index];
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(6, 10, 6, 30),
+            child: Center(
+              child: ProfileCard(
+                key: ValueKey(profile.id),
+                profile: profile,
+                onTap: () => showProfileDetailSheet(context, profile),
+              ),
+            ),
+          );
+        },
       ),
     );
   }

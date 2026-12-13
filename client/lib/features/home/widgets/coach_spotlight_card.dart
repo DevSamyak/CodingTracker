@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import '../../../core/theme/app_palette.dart';
 import '../../../core/theme/app_text.dart';
 import '../../../core/widgets/scale_pressable.dart';
+import '../../../data/models/platform.dart';
 import '../../coach/coach_provider.dart';
 
 /// Home spotlight entry point opening `/coach` with the latest analysis or CTA.
@@ -110,7 +111,7 @@ class CoachSpotlightCard extends ConsumerWidget {
                               color: pal.primary,
                             ),
                           ),
-                          if (latest != null) ...[
+                          if (latest != null && latest.platformId != PlatformId.leetcode && latest.totalProblems > 0) ...[
                             const SizedBox(width: 8),
                             Container(
                               padding: const EdgeInsets.symmetric(

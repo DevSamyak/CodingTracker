@@ -4,6 +4,7 @@ import 'package:cpclient/app.dart';
 import 'package:cpclient/core/storage/local_store.dart';
 import 'package:cpclient/core/theme/accent_palette.dart';
 import 'package:cpclient/core/theme/app_theme.dart';
+import 'package:cpclient/data/api/api_exception.dart';
 import 'package:cpclient/data/api/krono_api.dart';
 import 'package:cpclient/data/models/coach_report.dart';
 import 'package:cpclient/data/models/contest.dart';
@@ -13,6 +14,8 @@ import 'package:cpclient/data/models/potd.dart';
 import 'package:cpclient/data/models/unified_profile.dart';
 import 'package:cpclient/features/coach/coach_screen.dart';
 import 'package:cpclient/features/home/home_widget_sync.dart';
+import 'package:cpclient/features/home/widgets/activity_hub.dart';
+import 'package:cpclient/features/home/widgets/profile_carousel.dart';
 import 'package:cpclient/features/notifications/fcm_bridge.dart';
 import 'package:cpclient/features/notifications/notification_service.dart';
 import 'package:cpclient/features/profile/contest_history.dart';
@@ -66,6 +69,8 @@ class _FakeNavigationApi extends KronoApi {
 
   final ContestCoachReport _report;
   final Completer<ContestCoachReport>? completer;
+  List<ContestResult>? history;
+  ApiException? error;
   int coachCalls = 0;
   ({PlatformId platform, String handle, String contestId})? lastCoachRequest;
 
@@ -103,6 +108,7 @@ class _FakeNavigationApi extends KronoApi {
     String handle, {
     int limit = 20,
   }) async =>
+      history ??
       [
         ContestResult(
           event: 'Codeforces Round #2000',
@@ -127,6 +133,7 @@ class _FakeNavigationApi extends KronoApi {
       handle: handle,
       contestId: contestId,
     );
+    if (error != null) throw error!;
     if (completer != null) {
       return completer!.future;
     }
@@ -267,13 +274,127 @@ void _assertNoClinicalJargon(WidgetTester tester) {
       .widgetList<Text>(find.byType(Text))
       .map((t) => (t.data ?? t.textSpan?.toPlainText() ?? '').toLowerCase());
   for (final value in allTexts) {
-    expect(value.contains('autopsy'), isFalse, reason: 'Found Autopsy in: $value');
-    expect(value.contains('matrix'), isFalse, reason: 'Found Matrix in: $value');
+    expect(value.contains('autopsy'), isFalse,
+        reason: 'Found Autopsy in: $value');
+    expect(value.contains('matrix'), isFalse,
+        reason: 'Found Matrix in: $value');
   }
 }
 
 void main() {
+  for (final example in [
+    (
+      platform: PlatformId.codeforces,
+      title: 'Codeforces Round #965',
+      key: 'history:1700000000'
+    ),
+    (
+      platform: PlatformId.atcoder,
+      title: 'AtCoder Beginner Contest 345',
+      key: 'abc345'
+    ),
+    (
+      platform: PlatformId.leetcode,
+      title: 'Biweekly Contest 77',
+      key: 'biweekly-contest-77'
+    ),
+  ]) {
+    testWidgets(
+        '${example.platform.name} can review a past contest without entering an ID',
+        (tester) async {
+      final api = _FakeNavigationApi(_richSampleReport())
+        ..history = [
+          ContestResult(
+              event: example.title,
+              place: 42,
+              newRating: 1440,
+              ratingChange: 18,
+              date: DateTime.fromMillisecondsSinceEpoch(1700000000000,
+                  isUtc: true))
+        ]
+        ..error = const ApiException('Server error (404).',
+            statusCode: 404, code: 'unknown');
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          localStoreProvider.overrideWithValue(MemoryStore()),
+          apiProvider.overrideWithValue(api),
+        ],
+        child: MaterialApp(
+          theme: buildTheme(isDark: false, accent: AccentName.emerald),
+          home: ContestCoachScreen(platform: example.platform, handle: 'alice'),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(example.title));
+      await tester.pumpAndSettle();
+      expect(find.text('Enter ID'), findsNothing);
+      expect(find.byType(TextField), findsOneWidget);
+      await tester.tap(find.text('Analyze Contest'));
+      await tester.pumpAndSettle();
+      expect(api.lastCoachRequest?.contestId, example.key);
+      expect(api.lastCoachRequest?.platform, example.platform);
+      expect(find.text('Rating increased by 18 points'), findsOneWidget);
+      expect(find.textContaining('404'), findsNothing);
+      await tester.tap(find.text('Custom ID'));
+      await tester.pumpAndSettle();
+      expect(
+          tester
+              .widget<TextField>(find.byType(TextField).last)
+              .controller!
+              .text,
+          isEmpty);
+      expect(find.text('Rating increased by 18 points'), findsNothing);
+    });
+  }
+
   group('Phase 3 navigation & humanized UI', () {
+    testWidgets(
+        'Custom ID works on mobile and changing accounts clears a pending review',
+        (tester) async {
+      tester.view.physicalSize = const Size(360, 780);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final response = Completer<ContestCoachReport>();
+      final api = _FakeNavigationApi(_richSampleReport(), completer: response);
+      final store = MemoryStore();
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          localStoreProvider.overrideWithValue(store),
+          apiProvider.overrideWithValue(api),
+        ],
+        child: MaterialApp(
+          theme: buildTheme(isDark: true, accent: AccentName.blue),
+          home: const ContestCoachScreen(handle: 'alice'),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Rank #412'), findsOneWidget);
+      await tester.tap(find.text('Custom ID'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).last, '1998');
+      await tester.tap(find.text('Analyze Contest'));
+      await tester.pump();
+      expect(api.lastCoachRequest?.contestId, '1998');
+      await tester.tap(find.text('AtCoder'));
+      await tester.pump();
+      response.complete(_richSampleReport());
+      await tester.pumpAndSettle();
+      expect(find.text('Ready when you are'), findsOneWidget);
+      expect(find.byKey(const ValueKey('analysis-progress')), findsNothing);
+      expect(store.getJson('coach_report:codeforces:alice:1998'), isNull);
+    });
+
+    test(
+        'LeetCode history resolves only recognizable round titles without an ID',
+        () {
+      const weekly = ContestResult(event: 'Weekly Contest 412');
+      const biweekly = ContestResult(event: 'Biweekly Contest 77');
+      expect(weekly.analysisId(PlatformId.leetcode), 'weekly-contest-412');
+      expect(biweekly.analysisId(PlatformId.leetcode), 'biweekly-contest-77');
+      expect(weekly.analysisId(PlatformId.codeforces), isNull);
+    });
+
     testWidgets(
         'Analysis tab & Home spotlight card are visible on launch and navigate to humanized analysis',
         (tester) async {
@@ -286,9 +407,20 @@ void main() {
           rating: 1434,
           maxRating: 1434,
           problemsSolved: 210,
+          totalContests: 42,
+          totalSubmissions: 517,
           lastUpdated: DateTime(2026, 12, 1),
         ),
       );
+      await store.saveProfile(UnifiedProfile(
+        id: 'leetcode:bob',
+        platformId: PlatformId.leetcode,
+        username: 'bob',
+        problemsSolved: 89,
+        totalContests: 12,
+        totalSubmissions: 178,
+        lastUpdated: DateTime(2026, 12, 1),
+      ));
       final completer = Completer<ContestCoachReport>();
       final api = _FakeNavigationApi(_richSampleReport(), completer: completer);
       final push = FcmBridge(
@@ -310,7 +442,8 @@ void main() {
             apiProvider.overrideWithValue(api),
             fcmBridgeProvider.overrideWithValue(push),
             homeWidgetSyncProvider.overrideWithValue(widgetSync),
-            notificationServiceProvider.overrideWithValue(NotificationService()),
+            notificationServiceProvider
+                .overrideWithValue(NotificationService()),
           ],
           child: const KronoApp(),
         ),
@@ -319,6 +452,24 @@ void main() {
       // Bounded pumps instead of pumpAndSettle (LiveDot / infinite animations may exist elsewhere).
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 80));
+
+      void expectHub(String user, List<String> values) {
+        final hub = find.byType(ActivityHub);
+        expect(find.descendant(of: hub, matching: find.textContaining(user)),
+            findsOneWidget);
+        for (final value in values) {
+          expect(find.descendant(of: hub, matching: find.text(value)),
+              findsOneWidget);
+        }
+      }
+
+      expectHub('@alice', ['210', '42', '517']);
+      await tester.drag(find.byType(ProfileCarousel), const Offset(-550, 0));
+      await tester.pumpAndSettle();
+      expectHub('@bob', ['89', '12', '178']);
+      await tester.drag(find.byType(ProfileCarousel), const Offset(550, 0));
+      await tester.pumpAndSettle();
+      expectHub('@alice', ['210', '42', '517']);
 
       // Entry point 1 & 2 visible on launch: Analysis tab & Home Spotlight Card
       expect(find.text('Analysis'), findsOneWidget);
@@ -362,13 +513,16 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
       expect(api.coachCalls, 1);
-      expect(find.text('Fetching contest submissions...'), findsWidgets);
-
-      await tester.pump(const Duration(milliseconds: 700));
-      expect(find.text('Analyzing penalty & weak topics...'), findsWidgets);
-
-      await tester.pump(const Duration(milliseconds: 700));
-      expect(find.text('Building your 7-day roadmap...'), findsWidgets);
+      final indicator = find.byKey(const ValueKey('analysis-progress'));
+      double progress() =>
+          tester.widget<LinearProgressIndicator>(indicator).value!;
+      var last = progress();
+      for (final ms in [700, 700, 500, 700, 1400, 19000]) {
+        await tester.pump(Duration(milliseconds: ms));
+        expect(progress(), greaterThanOrEqualTo(last));
+        expect(progress(), lessThan(1));
+        last = progress();
+      }
 
       // Deliver response -> transitions cleanly out of waiting animation into all 4 sections
       completer.complete(_richSampleReport());
@@ -378,22 +532,26 @@ void main() {
 
       // Section 1: Hero Insight Card metrics & previous-contest comparison badge
       expect(
-        find.text('3 wrong attempts on Problem B cost you 38 minutes'),
+        find.text('You solved 2 of 3 problems you tried.'),
         findsOneWidget,
       );
       expect(find.text('★ Exceptional'), findsOneWidget);
       expect(find.text('2 / 5'), findsOneWidget);
       expect(find.text('2 / 3 attempted (67%)'), findsOneWidget);
-      expect(find.text('3 WAs • 38m'), findsOneWidget);
-      expect(find.text('First AC 12m • Last AC 54m / 120m'), findsOneWidget);
+      expect(find.text('Failed attempts'), findsOneWidget);
+      expect(find.text('First solve at 12m • Last at 54m'), findsOneWidget);
+
+      expect(find.textContaining('Retry Problem B (Greedy)'), findsOneWidget);
+      expect(find.text('Open Problem B'), findsOneWidget);
+      expect(find.text('Open Problem C'), findsOneWidget);
 
       // Section 2: Strengths & Focus Areas (accepted vs attempted-failed vs missed)
-      expect(find.text('YOUR STRENGTHS & FOCUS AREAS'), findsOneWidget);
-      expect(find.text("What's Clicking"), findsOneWidget);
-      expect(find.text('Where to Level Up'), findsOneWidget);
+      expect(find.text('PROBLEM REVIEW'), findsOneWidget);
+      expect(find.text("Solved this round"), findsOneWidget);
+      expect(find.text('Unsolved this round'), findsOneWidget);
       expect(find.text('A (12m, clean)'), findsOneWidget);
       expect(find.text('ATTEMPTED BUT FAILED'), findsOneWidget);
-      expect(find.text('Attempted • 3 WAs'), findsOneWidget);
+      expect(find.text('Attempted • 3 failed attempts'), findsOneWidget);
       expect(find.text('MISSED / NEXT UNSOLVED'), findsOneWidget);
       expect(find.text('Missed'), findsOneWidget);
       expect(find.text('Strong'), findsOneWidget);
@@ -462,8 +620,8 @@ void main() {
             builder: (_, state) {
               final q = state.uri.queryParameters;
               return ContestCoachScreen(
-                platform: PlatformId.tryParse(q['platform']) ??
-                    PlatformId.codeforces,
+                platform:
+                    PlatformId.tryParse(q['platform']) ?? PlatformId.codeforces,
                 handle: q['handle'] ?? '',
                 contestId: q['contestId'] ?? '',
                 contestName: q['contestName'],
@@ -516,7 +674,7 @@ void main() {
         contestId: '2000',
       ));
       expect(
-        find.text('3 wrong attempts on Problem B cost you 38 minutes'),
+        find.text('You solved 2 of 3 problems you tried.'),
         findsOneWidget,
       );
       _assertNoClinicalJargon(tester);

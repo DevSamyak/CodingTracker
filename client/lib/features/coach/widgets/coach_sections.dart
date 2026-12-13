@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/theme/app_palette.dart';
 import '../../../core/theme/app_text.dart';
 import '../../../core/utils/links.dart';
+import '../../../core/utils/format.dart';
 import '../../../core/widgets/k_widgets.dart';
 import '../../../core/widgets/scale_pressable.dart';
 import '../../../data/models/coach_report.dart';
@@ -29,6 +30,8 @@ class CoachSelectorHeader extends ConsumerWidget {
     required this.activeHandle,
     required this.activeContestId,
     required this.showManualContestInput,
+    required this.onHandleChanged,
+    required this.onIdChanged,
     required this.onSelectPlatform,
     required this.onSelectRecentContest,
     required this.onToggleManualInput,
@@ -42,6 +45,8 @@ class CoachSelectorHeader extends ConsumerWidget {
   final String activeHandle;
   final String activeContestId;
   final bool showManualContestInput;
+  final VoidCallback onHandleChanged;
+  final VoidCallback onIdChanged;
   final ValueChanged<PlatformId> onSelectPlatform;
   final ValueChanged<ContestResult> onSelectRecentContest;
   final VoidCallback onToggleManualInput;
@@ -61,14 +66,7 @@ class CoachSelectorHeader extends ConsumerWidget {
           )
         : null;
 
-    final recentRated = historyAsync?.maybeWhen(
-          data: (list) => list
-              .where((e) => (e.contestId ?? '').trim().isNotEmpty)
-              .take(6)
-              .toList(),
-          orElse: () => const <ContestResult>[],
-        ) ??
-        const <ContestResult>[];
+    final history = historyAsync?.valueOrNull ?? const <ContestResult>[];
 
     return KCard(
       radius: 24,
@@ -111,18 +109,20 @@ class CoachSelectorHeader extends ConsumerWidget {
                 flex: 3,
                 child: _CompactInput(
                   controller: handleController,
+                  onChanged: onHandleChanged,
                   hintText: 'Your handle',
                   prefixText: '@',
                 ),
               ),
-              if (showManualContestInput || recentRated.isEmpty) ...[
+              if (showManualContestInput) ...[
                 const SizedBox(width: 8),
                 Expanded(
                   flex: 2,
                   child: _CompactInput(
                     controller: contestIdController,
+                    onChanged: onIdChanged,
                     hintText: selectedPlatform == PlatformId.codeforces
-                        ? 'Round ID'
+                        ? 'ID or #round'
                         : 'Contest ID',
                     mono: true,
                   ),
@@ -131,105 +131,85 @@ class CoachSelectorHeader extends ConsumerWidget {
             ],
           ),
 
-          if (recentRated.isNotEmpty) ...[
-            const SizedBox(height: 12),
+          if (historyAsync != null) ...[
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  'RECENT RATED CONTESTS',
-                  style: AppText.ui(
-                    size: 10,
-                    weight: FontWeight.w700,
-                    letterSpacing: 0.9,
-                    color: pal.onSurfaceVariant,
-                  ),
-                ),
-                GestureDetector(
-                  onTap: () {
-                    HapticFeedback.lightImpact();
-                    onToggleManualInput();
-                  },
+                const Expanded(child: Text('Past contests')),
+                TextButton(
+                  onPressed: onToggleManualInput,
                   child: Text(
-                    showManualContestInput ? 'Hide custom ID' : 'Custom ID',
-                    style: AppText.ui(
-                      size: 11,
-                      weight: FontWeight.w700,
-                      color: pal.primary,
-                    ),
-                  ),
+                      showManualContestInput ? 'Hide custom ID' : 'Custom ID'),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
-            SizedBox(
-              height: 36,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: recentRated.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 8),
-                itemBuilder: (context, index) {
-                  final item = recentRated[index];
-                  final cid = item.contestId!.trim();
-                  final selected = cid == activeContestId.trim();
-                  final delta = item.ratingChange;
-                  return ScalePressable(
-                    scale: 0.95,
-                    onTap: () {
-                      HapticFeedback.lightImpact();
-                      onSelectRecentContest(item);
-                    },
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 180),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: selected ? pal.primaryContainer : pal.subtleFill,
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(
-                          color: selected
-                              ? pal.primary.withAlpha(150)
-                              : pal.outlineVariant,
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 140),
-                            child: Text(
-                              item.event,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: AppText.ui(
-                                size: 12,
-                                weight:
-                                    selected ? FontWeight.w700 : FontWeight.w600,
-                                color: selected ? pal.primary : pal.onSurface,
-                              ),
-                            ),
-                          ),
-                          if (delta != null) ...[
-                            const SizedBox(width: 6),
-                            Text(
-                              delta >= 0 ? '+$delta' : '$delta',
-                              style: AppText.monoStyle(
-                                size: 11,
-                                color: delta >= 0 ? pal.success : pal.error,
-                              ),
-                            ),
+            if (historyAsync.isLoading)
+              const Text('Loading contest history…')
+            else if (historyAsync.hasError)
+              TextButton.icon(
+                icon: const Icon(Icons.refresh),
+                label: const Text('Retry contest history'),
+                onPressed: () => ref.invalidate(contestHistoryProvider((
+                  platform: selectedPlatform,
+                  handle: trimmedHandle,
+                ))),
+              )
+            else if (history.isEmpty)
+              const Text(
+                  'No past contests found. Choose Custom ID to enter another round.')
+            else
+              SizedBox(
+                height: history.length.clamp(1, 3) * 60.0,
+                child: ListView.builder(
+                  key: ValueKey((selectedPlatform, trimmedHandle)),
+                  padding: EdgeInsets.zero,
+                  primary: false,
+                  itemExtent: 60,
+                  itemCount: history.length,
+                  itemBuilder: (context, index) {
+                    final round = history[index];
+                    final id = round.selectionKey(selectedPlatform);
+                    final selected = id == activeContestId.trim();
+                    final details = [
+                      if (round.date != null) formatFullDate(round.date!),
+                      if (round.resultLabel.isNotEmpty) round.resultLabel,
+                    ].join(' · ');
+                    return InkWell(
+                      onTap: () => onSelectRecentContest(round),
+                      child: Row(children: [
+                        Expanded(
+                            child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(round.event,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppText.ui(
+                                    size: 13,
+                                    weight: FontWeight.w700,
+                                    color: selected
+                                        ? pal.primary
+                                        : pal.onSurface)),
+                            if (details.isNotEmpty)
+                              Text(details,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppText.ui(
+                                      size: 11, color: pal.onSurfaceVariant)),
                           ],
-                        ],
-                      ),
-                    ),
-                  );
-                },
+                        )),
+                        Icon(
+                            selected
+                                ? Icons.check_circle
+                                : Icons.radio_button_unchecked,
+                            size: 18,
+                            color: selected ? pal.primary : pal.textMuted),
+                      ]),
+                    );
+                  },
+                ),
               ),
-            ),
           ],
-
           const SizedBox(height: 14),
 
           // Glowing Primary CTA button
@@ -270,7 +250,7 @@ class CoachSelectorHeader extends ConsumerWidget {
                   ),
                   const SizedBox(width: 8),
                   Text(
-                    isLoading ? 'Analyzing Contest...' : 'Analyze Contest',
+                    isLoading ? 'Analyzing…' : 'Analyze Contest',
                     style: AppText.ui(
                       size: 14,
                       weight: FontWeight.w700,
@@ -342,12 +322,14 @@ class _CompactInput extends StatelessWidget {
   const _CompactInput({
     required this.controller,
     required this.hintText,
+    required this.onChanged,
     this.prefixText,
     this.mono = false,
   });
 
   final TextEditingController controller;
   final String hintText;
+  final VoidCallback onChanged;
   final String? prefixText;
   final bool mono;
 
@@ -356,6 +338,7 @@ class _CompactInput extends StatelessWidget {
     final pal = context.pal;
     return TextField(
       controller: controller,
+      onChanged: (_) => onChanged(),
       style: mono
           ? AppText.monoStyle(size: 13, color: pal.onSurface)
           : AppText.ui(
@@ -365,7 +348,8 @@ class _CompactInput extends StatelessWidget {
             ),
       decoration: InputDecoration(
         isDense: true,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
         hintText: hintText,
         hintStyle: AppText.ui(size: 13, color: pal.textMuted),
         prefixText: prefixText,
@@ -444,8 +428,8 @@ class HeroInsightCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final pal = context.pal;
     final m = report.metrics;
-    final trend = m.performanceTrend;
-    final timeHighlight = humanTimeLossHighlight(m);
+    final trend = m.lowDataMode ? null : m.performanceTrend;
+    final nextStep = nextPracticeStep(report);
 
     final stats = <({String label, String value, Color accent})>[];
     if (m.totalProblems > 0) {
@@ -455,45 +439,44 @@ class HeroInsightCard extends StatelessWidget {
         accent: m.solvedCount > 0 ? pal.success : pal.warning,
       ));
     }
-    if (m.attemptedCount > 0 && m.solveAccuracyPct != null) {
+    if (m.attemptedCount > 0 &&
+        m.solvedCount >= 0 &&
+        m.solvedCount <= m.attemptedCount) {
+      final solveRate =
+          m.solveAccuracyPct ?? 100 * m.solvedCount / m.attemptedCount;
       stats.add((
-        label: 'Accuracy',
+        label: 'Solve rate',
         value:
-            '${m.solvedCount} / ${m.attemptedCount} attempted (${m.solveAccuracyPct!.round()}%)',
-        accent: m.solveAccuracyPct! >= 65 ? pal.success : pal.info,
+            '${m.solvedCount} / ${m.attemptedCount} attempted (${solveRate.round()}%)',
+        accent: solveRate >= 65 ? pal.success : pal.info,
       ));
     }
     if (m.wrongSubmissions > 0 ||
         m.totalPenaltyMinutesLost > 0 ||
         m.problemBreakdown.isNotEmpty) {
-      final waNoun = m.wrongSubmissions == 1 ? 'WA' : 'WAs';
+      // The historical penalty estimate assumes a fixed scoring system.
+      // Show the observed count instead, including on older reports.
       stats.add((
-        label: 'Wrong & Penalty',
-        value: '${m.wrongSubmissions} $waNoun • ${m.totalPenaltyMinutesLost}m',
-        accent: m.totalPenaltyMinutesLost > 0 ? pal.warning : pal.success,
+        label: 'Failed attempts',
+        value: '${m.wrongSubmissions}',
+        accent: m.wrongSubmissions > 0 ? pal.warning : pal.success,
       ));
     }
     if (m.timeToFirstAcMinutes != null) {
-      final firstStr = '${m.timeToFirstAcMinutes!.round()}m';
-      final lastStr = m.lastAcMinutes != null
-          ? (m.contestDurationMinutes != null
-              ? ' • Last AC ${m.lastAcMinutes!.round()}m / ${m.contestDurationMinutes}m'
-              : (m.lastAcMinutes != m.timeToFirstAcMinutes
-                  ? ' • Last AC ${m.lastAcMinutes!.round()}m'
-                  : ''))
-          : '';
+      final first = m.timeToFirstAcMinutes!.round();
+      final last = m.lastAcMinutes?.round();
       stats.add((
-        label: 'Contest Clock',
-        value: 'First AC $firstStr$lastStr',
+        label: 'Solve times',
+        value: [
+          'First solve at ${first}m',
+          if (last != null && last > first) 'Last at ${last}m',
+        ].join(' • '),
         accent: pal.info,
       ));
-    } else if (m.contestDurationMinutes != null ||
-        (m.totalProblems > 0 && m.solvedCount == 0)) {
+    } else if (m.totalProblems > 0 && m.solvedCount == 0) {
       stats.add((
-        label: 'Contest Clock',
-        value: m.contestDurationMinutes != null
-            ? 'No AC yet / ${m.contestDurationMinutes}m'
-            : 'No AC yet',
+        label: 'Solve times',
+        value: 'No problems solved',
         accent: pal.warning,
       ));
     }
@@ -527,7 +510,8 @@ class HeroInsightCard extends StatelessWidget {
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
             colors: [
-              Color.lerp(pal.cardBg, pal.primaryContainer, pal.isDark ? 0.36 : 0.42)!,
+              Color.lerp(
+                  pal.cardBg, pal.primaryContainer, pal.isDark ? 0.36 : 0.42)!,
               pal.cardBg,
             ],
           ),
@@ -535,7 +519,10 @@ class HeroInsightCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 if (report.provider != 'deterministic') ...[
                   _MetaPill(
@@ -553,10 +540,9 @@ class HeroInsightCard extends StatelessWidget {
                     color: pal.onSurfaceVariant,
                   ),
                 ),
-                const Spacer(),
                 _MetaPill(
                   label: report.cached
-                      ? 'Saved offline'
+                      ? 'Saved report'
                       : _formatSyncAge(report.createdAt),
                   icon: report.cached
                       ? Icons.offline_pin_rounded
@@ -590,7 +576,7 @@ class HeroInsightCard extends StatelessWidget {
             ),
             const SizedBox(height: 12),
             Text(
-              report.headline,
+              contestSummary(m),
               style: AppText.ui(
                 size: 20,
                 weight: FontWeight.w700,
@@ -599,6 +585,10 @@ class HeroInsightCard extends StatelessWidget {
                 color: pal.onSurface,
               ),
             ),
+            if (m.lowDataMode) ...[
+              const SizedBox(height: 10),
+              Text(report.rankCostAnalysis),
+            ],
             if (trend != null) ...[
               const SizedBox(height: 10),
               Builder(
@@ -645,7 +635,9 @@ class HeroInsightCard extends StatelessWidget {
               const SizedBox(height: 16),
               LayoutBuilder(
                 builder: (context, constraints) {
-                  final itemWidth = (constraints.maxWidth - 8) / 2;
+                  final itemWidth = constraints.maxWidth < 340
+                      ? constraints.maxWidth
+                      : (constraints.maxWidth - 8) / 2;
                   return Wrap(
                     spacing: 8,
                     runSpacing: 8,
@@ -678,29 +670,26 @@ class HeroInsightCard extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    report.rankCostAnalysis,
-                    maxLines: 4,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppText.ui(
-                      size: 13,
-                      weight: FontWeight.w500,
-                      height: 19 / 13,
-                      color: pal.onSurface,
-                    ),
-                  ),
-                  if (timeHighlight != null &&
-                      !report.rankCostAnalysis.contains(timeHighlight)) ...[
-                    const SizedBox(height: 6),
+                  if (!m.lowDataMode &&
+                      m.signals != null &&
+                      m.weakestTags.isNotEmpty) ...[
                     Text(
-                      timeHighlight,
-                      style: AppText.ui(
-                        size: 12,
-                        weight: FontWeight.w700,
-                        color: pal.warning,
-                      ),
-                    ),
+                        'Focus on ${formatCoachTopicName(m.weakestTags.first)}',
+                        style: AppText.ui(
+                            size: 15,
+                            weight: FontWeight.w700,
+                            color: pal.onSurface)),
+                    const SizedBox(height: 8),
                   ],
+                  Text(m.lowDataMode ? 'Starter plan' : 'Next step',
+                      style: AppText.ui(
+                          size: 12,
+                          weight: FontWeight.w700,
+                          color: pal.primary)),
+                  const SizedBox(height: 5),
+                  Text(nextStep,
+                      style: AppText.ui(
+                          size: 14, height: 1.4, color: pal.onSurface)),
                 ],
               ),
             ),
@@ -740,7 +729,8 @@ class _GlassStatChip extends StatelessWidget {
               Container(
                 width: 6,
                 height: 6,
-                decoration: BoxDecoration(color: accent, shape: BoxShape.circle),
+                decoration:
+                    BoxDecoration(color: accent, shape: BoxShape.circle),
               ),
               const SizedBox(width: 5),
               Expanded(
@@ -840,12 +830,14 @@ class StrengthsAndFocusSection extends StatelessWidget {
       children: [
         const Padding(
           padding: EdgeInsets.only(left: 4, bottom: 10),
-          child: SectionHeading('Your Strengths & Focus Areas'),
+          child: SectionHeading('Problem review'),
         ),
         if (showClicking) ...[
           _TopicCalloutCard(
-            title: "What's Clicking",
-            subtitle: 'Accepted problems in this round & strongest topics',
+            title: 'Solved this round',
+            subtitle: metrics.lowDataMode
+                ? 'Accepted solutions'
+                : 'Solve times and past results by topic',
             accent: pal.isDark ? pal.success : emerald,
             icon: Icons.bolt_rounded,
             acceptedChips: insights.acceptedChips,
@@ -855,8 +847,8 @@ class StrengthsAndFocusSection extends StatelessWidget {
         ],
         if (showLevelUp)
           _TopicCalloutCard(
-            title: 'Where to Level Up',
-            subtitle: 'Attempted fails & missed problems holding back rank',
+            title: 'Unsolved this round',
+            subtitle: 'Open a problem to review it or try again',
             accent: pal.isDark ? pal.warning : amberCoral,
             icon: Icons.track_changes_rounded,
             failedAttempted: insights.failedAttempted,
@@ -1055,6 +1047,12 @@ class _ContestGapRow extends StatelessWidget {
               color: pal.onSurface,
             ),
           ),
+          if (item.url != null)
+            TextButton.icon(
+              onPressed: () => openUrl(item.url!),
+              icon: const Icon(Icons.open_in_new, size: 15),
+              label: Text('Open ${item.problemLabel}'),
+            ),
         ],
       ),
     );
@@ -1120,7 +1118,7 @@ class _TopicMasteryBarRow extends StatelessWidget {
               curve: Curves.easeOutCubic,
               builder: (context, value, _) => FractionallySizedBox(
                 alignment: Alignment.centerLeft,
-                widthFactor: value.clamp(0.04, 1.0),
+                widthFactor: value.clamp(0.0, 1.0),
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     color: accent,
@@ -1158,13 +1156,14 @@ class UpsolveQuestsSection extends ConsumerWidget {
     final quests = <({RecommendedProblem problem, bool isPriority})>[];
     final seenIds = <String>{};
 
-    if (report.immediateUpsolve != null) {
+    if (report.immediateUpsolve != null &&
+        problemLink(report.immediateUpsolve!.url) != null) {
       quests.add((problem: report.immediateUpsolve!, isPriority: true));
       seenIds.add(report.immediateUpsolve!.problemId.trim().toUpperCase());
     }
     for (final rec in report.recommendedProblems) {
       final norm = rec.problemId.trim().toUpperCase();
-      if (seenIds.add(norm)) {
+      if (problemLink(rec.url) != null && seenIds.add(norm)) {
         quests.add((problem: rec, isPriority: false));
       }
     }
@@ -1185,8 +1184,11 @@ class UpsolveQuestsSection extends ConsumerWidget {
       children: [
         Padding(
           padding: const EdgeInsets.only(left: 4, bottom: 10),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
             children: [
               const SectionHeading('Upsolve Quests'),
               Text(
@@ -1621,161 +1623,52 @@ class _RoadmapTimelineRow extends StatelessWidget {
   }
 }
 
-class SteppedLoadingCard extends StatefulWidget {
-  const SteppedLoadingCard({super.key});
+class AnalysisLoadingCard extends StatefulWidget {
+  const AnalysisLoadingCard({super.key, required this.saving});
+
+  final bool saving;
 
   @override
-  State<SteppedLoadingCard> createState() => _SteppedLoadingCardState();
+  State<AnalysisLoadingCard> createState() => _AnalysisLoadingCardState();
 }
 
-class _SteppedLoadingCardState extends State<SteppedLoadingCard>
-    with TickerProviderStateMixin {
-  static const _steps = [
-    (
-      title: 'Fetching contest submissions...',
-      subtitle: 'Reading verdicts, timestamps, and rating history',
-      icon: Icons.cloud_download_outlined,
-    ),
-    (
-      title: 'Analyzing penalty & weak topics...',
-      subtitle: 'Checking wrong attempts and missed problems',
-      icon: Icons.insights_rounded,
-    ),
-    (
-      title: 'Building your 7-day roadmap...',
-      subtitle: 'Picking rating-matched quests and timed drills',
-      icon: Icons.auto_awesome_rounded,
-    ),
-  ];
-
-  late final AnimationController _stepController;
-  late final AnimationController _pulseController;
-
+class _AnalysisLoadingCardState extends State<AnalysisLoadingCard>
+    with AutomaticKeepAliveClientMixin {
   @override
-  void initState() {
-    super.initState();
-    _stepController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1800),
-    )..forward();
-    _pulseController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 950),
-    )..repeat(reverse: true);
-  }
-
-  @override
-  void dispose() {
-    _stepController.dispose();
-    _pulseController.dispose();
-    super.dispose();
-  }
+  bool get wantKeepAlive => true;
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
+    final saving = widget.saving;
     final pal = context.pal;
-    return AnimatedBuilder(
-      animation: Listenable.merge([_stepController, _pulseController]),
-      builder: (context, _) {
-        final rawStep = (_stepController.value * _steps.length).floor();
-        final activeIndex = rawStep.clamp(0, _steps.length - 1);
-        final current = _steps[activeIndex];
-        final pulse = _pulseController.value;
-
-        return KCard(
-          radius: 24,
-          elevated: true,
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    width: 42,
-                    height: 42,
-                    decoration: BoxDecoration(
-                      color: Color.lerp(
-                        pal.primaryContainer,
-                        pal.primary.withAlpha(70),
-                        pulse,
-                      ),
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Icon(current.icon, size: 22, color: pal.primary),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          current.title,
-                          style: AppText.ui(
-                            size: 15,
-                            weight: FontWeight.w700,
-                            color: pal.onSurface,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          current.subtitle,
-                          style: AppText.ui(
-                            size: 12,
-                            weight: FontWeight.w500,
-                            color: pal.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(999),
-                child: LinearProgressIndicator(
-                  minHeight: 5,
-                  value: (0.18 + _stepController.value * 0.72 + pulse * 0.08)
-                      .clamp(0.15, 0.98),
-                  backgroundColor: pal.track,
-                  valueColor: AlwaysStoppedAnimation<Color>(pal.primary),
-                ),
-              ),
-              const SizedBox(height: 14),
-              for (var i = 0; i < _steps.length; i++) ...[
-                if (i > 0) const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Icon(
-                      i < activeIndex
-                          ? Icons.check_circle_rounded
-                          : i == activeIndex
-                              ? Icons.radio_button_checked_rounded
-                              : Icons.radio_button_unchecked_rounded,
-                      size: 16,
-                      color: i <= activeIndex ? pal.primary : pal.textMuted,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      _steps[i].title,
-                      style: AppText.ui(
-                        size: 12,
-                        weight: i == activeIndex
-                            ? FontWeight.w700
-                            : FontWeight.w500,
-                        color: i <= activeIndex
-                            ? pal.onSurface
-                            : pal.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ],
+    return KCard(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(saving ? 'Saving your report…' : 'Analyzing your contest…',
+              style: AppText.ui(
+                  size: 15, weight: FontWeight.w700, color: pal.onSurface)),
+          const SizedBox(height: 12),
+          // The API returns one report. Reserve the last segment for the local save.
+          TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0.08, end: saving ? 1.0 : 0.85),
+            duration: saving
+                ? const Duration(milliseconds: 180)
+                : const Duration(seconds: 20),
+            curve: Curves.easeOutCubic,
+            builder: (_, value, __) => LinearProgressIndicator(
+              key: const ValueKey('analysis-progress'),
+              value: value,
+              minHeight: 5,
+              borderRadius: BorderRadius.circular(8),
+              backgroundColor: pal.track,
+              color: pal.primary,
+            ),
           ),
-        );
-      },
+        ],
+      ),
     );
   }
 }

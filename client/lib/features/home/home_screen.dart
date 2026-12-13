@@ -19,8 +19,8 @@ import '../profile/profiles_provider.dart';
 import 'home_widget_sync.dart';
 import 'potd_provider.dart';
 import 'streak_provider.dart';
+import 'widgets/activity_hub.dart';
 import 'widgets/coach_spotlight_card.dart';
-import 'widgets/cumulative_stats.dart';
 import 'widgets/daily_goal_card.dart';
 import 'widgets/potd_card.dart';
 import 'widgets/profile_carousel.dart';
@@ -35,6 +35,8 @@ class HomeScreen extends ConsumerStatefulWidget {
 }
 
 class _HomeScreenState extends ConsumerState<HomeScreen> {
+  String? _selectedProfileId;
+
   @override
   void initState() {
     super.initState();
@@ -92,9 +94,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final contestsState = ref.watch(contestsProvider);
     final potdState = ref.watch(potdProvider);
     final profiles = profilesState.profiles;
+    final selectedIndex =
+        math.max(0, profiles.indexWhere((p) => p.id == _selectedProfileId));
 
-    final isLoading =
-        profilesState.isLoading || contestsState.isLoading || potdState.isLoading;
+    final isLoading = profilesState.isLoading ||
+        contestsState.isLoading ||
+        potdState.isLoading;
     final now = DateTime.now();
 
     final ongoing =
@@ -108,7 +113,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       for (final p in profiles)
         if (p.isStale) p.platformId.name,
     }.toList();
-    final syncedAt = profilesState.lastRefreshedAt ?? contestsState.lastSyncTime;
+    final syncedAt =
+        profilesState.lastRefreshedAt ?? contestsState.lastSyncTime;
     final anyStale = profilesState.isStale || contestsState.isStale;
 
     final headerTop = math.max(MediaQuery.paddingOf(context).top, 20.0) + 12;
@@ -253,7 +259,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       Icon(Icons.swap_vert_rounded,
-                                          size: 14, color: pal.onSurfaceVariant),
+                                          size: 14,
+                                          color: pal.onSurfaceVariant),
                                       const SizedBox(width: 4),
                                       Text(
                                         'Reorder',
@@ -271,7 +278,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           ),
                         ),
                         const SizedBox(height: 12),
-                        ProfileCarousel(profiles: profiles),
+                        ProfileCarousel(
+                          key: ValueKey(profiles.map((p) => p.id).join('|')),
+                          profiles: profiles,
+                          initialIndex: selectedIndex,
+                          onChanged: (index) => setState(
+                              () => _selectedProfileId = profiles[index].id),
+                        ),
                       ],
                     ),
                   )
@@ -332,7 +345,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 const DailyGoalCard(),
                 const SizedBox(height: 26),
 
-                if (profiles.isNotEmpty) CumulativeStats(profiles: profiles),
+                if (profiles.isNotEmpty)
+                  ActivityHub(profile: profiles[selectedIndex]),
 
                 const PotdCard(),
 
@@ -470,7 +484,8 @@ class _LiveBanner extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 3),
-                  const Icon(Icons.arrow_forward_rounded, size: 12, color: Colors.white),
+                  const Icon(Icons.arrow_forward_rounded,
+                      size: 12, color: Colors.white),
                 ],
               ),
             ),

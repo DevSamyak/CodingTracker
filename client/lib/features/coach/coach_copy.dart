@@ -16,7 +16,7 @@ String formatCoachTopicName(String raw) {
     'shortest paths': 'Shortest Paths',
     'bitmasks': 'Bitmasks',
     'brute force': 'Brute Force',
-    'math': 'Math & Number Theory',
+    'math': 'Math',
     'greedy': 'Greedy',
     'graphs': 'Graphs',
     'trees': 'Trees',
@@ -86,8 +86,10 @@ class ContestGapCalloutData {
     required this.isAttemptedFailed,
     required this.badgeLabel,
     required this.detail,
+    this.url,
   });
 
+  final String? url;
   final String problemLabel;
   final bool isAttemptedFailed;
   final String badgeLabel;
@@ -123,34 +125,9 @@ String _problemCode(ProblemAttemptBreakdown p) =>
 ContestBreakdownInsights buildContestBreakdownInsights(
   ContestAutopsyMetrics metrics,
 ) {
-  final matrix = metrics.topicAccuracyMatrix;
-
-  // Aggregate historical solve stats per formatted topic.
-  final grouped = <String, ({
-    String band,
-    int attempted,
-    int solved,
-    int wrongAttempts,
-  })>{};
-  for (final row in matrix) {
-    final key = formatCoachTopicName(row.tag);
-    final prev = grouped[key];
-    if (prev == null) {
-      grouped[key] = (
-        band: row.ratingBand,
-        attempted: row.attempted,
-        solved: row.solved,
-        wrongAttempts: row.wrongAttempts,
-      );
-    } else {
-      grouped[key] = (
-        band: row.attempted >= prev.attempted ? row.ratingBand : prev.band,
-        attempted: prev.attempted + row.attempted,
-        solved: prev.solved + row.solved,
-        wrongAttempts: prev.wrongAttempts + row.wrongAttempts,
-      );
-    }
-  }
+  // Older cached reports contain only individual rating bands.
+  final legacy = metrics.topicSummary.isEmpty;
+  final rows = legacy ? metrics.topicAccuracyMatrix : metrics.topicSummary;
 
   final acceptedByTopic = <String, List<ProblemAttemptBreakdown>>{};
   final failedByTopic = <String, List<ProblemAttemptBreakdown>>{};
@@ -163,13 +140,14 @@ ContestBreakdownInsights buildContestBreakdownInsights(
   for (final p in metrics.problemBreakdown) {
     final code = _problemCode(p);
     if (p.solved) {
-      final timePart = p.timeToAcMinutes != null
-          ? '${p.timeToAcMinutes!.round()}m'
-          : null;
-      final waPart = p.wrongSubmissions == 0
+      final timePart =
+          p.timeToAcMinutes != null ? '${p.timeToAcMinutes!.round()}m' : null;
+      final attemptNote = p.wrongSubmissions == 0
           ? 'clean'
-          : '${p.wrongSubmissions} ${p.wrongSubmissions == 1 ? 'WA' : 'WAs'}';
-      final summary = timePart != null ? '$code ($timePart, $waPart)' : '$code ($waPart)';
+          : '${p.wrongSubmissions} ${p.wrongSubmissions == 1 ? 'failed attempt' : 'failed attempts'}';
+      final summary = timePart != null
+          ? '$code ($timePart, $attemptNote)'
+          : '$code ($attemptNote)';
       acceptedChips.add(
         AcceptedContestChipData(problemLabel: code, summary: summary),
       );
@@ -177,47 +155,44 @@ ContestBreakdownInsights buildContestBreakdownInsights(
         acceptedByTopic.putIfAbsent(formatCoachTopicName(t), () => []).add(p);
       }
     } else if (p.wrongSubmissions > 0 || p.attempts > 0) {
-      final waCount = p.wrongSubmissions > 0 ? p.wrongSubmissions : p.attempts;
-      final waText = '$waCount ${waCount == 1 ? 'WA' : 'WAs'}';
-      final firstTag = p.tags.isNotEmpty ? formatCoachTopicName(p.tags.first) : null;
-      final hist = firstTag != null ? grouped[firstTag] : null;
-      final pct = hist != null && hist.attempted > 0
-          ? ((hist.solved / hist.attempted) * 100.0).round()
-          : null;
-      final detail = firstTag != null
-          ? (pct != null
-              ? '$firstTag — $pct% solve rate • Blocked you on Problem $code ($waText)'
-              : '$firstTag • Blocked you on Problem $code ($waText)')
-          : 'Problem $code (${p.name}) • Attempted ($waText)';
+      final failedCount =
+          p.wrongSubmissions > 0 ? p.wrongSubmissions : p.attempts;
+      final failedText =
+          '$failedCount ${failedCount == 1 ? 'failed attempt' : 'failed attempts'}';
+      final firstTag =
+          p.tags.isNotEmpty ? formatCoachTopicName(p.tags.first) : null;
+      final detail = [
+        p.name,
+        if (firstTag != null) firstTag,
+        if (p.rating != null) 'Rating ${p.rating}',
+      ].join(' · ');
       failedAttempted.add(
         ContestGapCalloutData(
           problemLabel: 'Problem $code',
           isAttemptedFailed: true,
-          badgeLabel: 'Attempted • $waText',
+          badgeLabel: 'Attempted • $failedText',
           detail: detail,
+          url: problemLink(p.url),
         ),
       );
       for (final t in p.tags) {
         failedByTopic.putIfAbsent(formatCoachTopicName(t), () => []).add(p);
       }
     } else {
-      final firstTag = p.tags.isNotEmpty ? formatCoachTopicName(p.tags.first) : null;
-      final hist = firstTag != null ? grouped[firstTag] : null;
-      final pct = hist != null && hist.attempted > 0
-          ? ((hist.solved / hist.attempted) * 100.0).round()
-          : null;
-      final ratingText = p.rating != null ? ' • ${p.rating}' : '';
-      final detail = firstTag != null
-          ? (pct != null
-              ? '$firstTag — $pct% solve rate • Untouched on Problem $code$ratingText'
-              : '$firstTag • Untouched on Problem $code$ratingText')
-          : 'Problem $code (${p.name}) • Left untouched$ratingText';
+      final firstTag =
+          p.tags.isNotEmpty ? formatCoachTopicName(p.tags.first) : null;
+      final detail = [
+        p.name,
+        if (firstTag != null) firstTag,
+        if (p.rating != null) 'Rating ${p.rating}',
+      ].join(' · ');
       missedUnsolved.add(
         ContestGapCalloutData(
           problemLabel: 'Problem $code',
           isAttemptedFailed: false,
           badgeLabel: 'Missed',
           detail: detail,
+          url: problemLink(p.url),
         ),
       );
       for (final t in p.tags) {
@@ -229,61 +204,60 @@ ContestBreakdownInsights buildContestBreakdownInsights(
   final strengths = <TopicInsight>[];
   final focusAreas = <TopicInsight>[];
 
-  for (final entry in grouped.entries) {
-    final topic = entry.key;
-    final v = entry.value;
-    final acc = v.attempted > 0 ? (v.solved / v.attempted) * 100.0 : 0.0;
-
-    final MasteryTier tier;
-    if (acc >= 70.0) {
-      tier = MasteryTier.strong;
-    } else if (acc >= 45.0) {
-      tier = MasteryTier.medium;
-    } else {
-      tier = MasteryTier.building;
+  for (final v in rows) {
+    if (metrics.lowDataMode ||
+        v.attempted <= 0 ||
+        v.solved < 0 ||
+        v.solved > v.attempted ||
+        v.tag == 'general') {
+      continue;
     }
+    final topic = formatCoachTopicName(v.tag);
+    final acc = v.accuracyPct;
+    final tier = switch (v.mastery) {
+      'strong' => MasteryTier.strong,
+      'medium' => MasteryTier.medium,
+      'building' => MasteryTier.building,
+      _ when acc >= 70 => MasteryTier.strong,
+      _ when acc >= 45 => MasteryTier.medium,
+      _ => MasteryTier.building,
+    };
 
     final contestAcs = acceptedByTopic[topic] ?? const [];
     final contestFails = failedByTopic[topic] ?? const [];
     final contestMisses = missedByTopic[topic] ?? const [];
 
+    final hasContestTopics = acceptedByTopic.isNotEmpty ||
+        failedByTopic.isNotEmpty ||
+        missedByTopic.isNotEmpty;
+    if (hasContestTopics &&
+        contestAcs.isEmpty &&
+        contestFails.isEmpty &&
+        contestMisses.isEmpty) {
+      continue;
+    }
     final isFocus = contestFails.isNotEmpty ||
         (contestAcs.isEmpty && (contestMisses.isNotEmpty || acc < 55.0));
 
-    final bandText = v.band == 'unrated' ? 'your current level' : v.band;
+    final record =
+        'You solved ${v.solved} of ${v.attempted} problems in your history';
     final String insight;
-    if (!isFocus && contestAcs.isNotEmpty) {
-      final acLabels = contestAcs.map((p) {
-        final code = _problemCode(p);
-        final time = p.timeToAcMinutes != null
-            ? '${p.timeToAcMinutes!.round()}m'
-            : null;
-        return time != null ? '$code ($time)' : code;
-      }).join(' & ');
-      insight = 'Cleared $acLabels — ${v.solved} of ${v.attempted} solved near $bandText.';
-    } else if (contestFails.isNotEmpty) {
-      final p = contestFails.first;
-      final code = _problemCode(p);
-      final waWord = p.wrongSubmissions == 1 ? 'WA' : 'WAs';
+    if (contestFails.isNotEmpty) {
       insight =
-          '${acc.round()}% solve rate (${v.solved}/${v.attempted}) • Blocked you on Problem $code (${p.wrongSubmissions} $waWord).';
+          '$record. Retry Problem ${_problemCode(contestFails.first)} before starting a new one.';
+    } else if (contestAcs.isNotEmpty) {
+      insight =
+          '$record, and solved ${contestAcs.map(_problemCode).join(', ')} this round.';
     } else if (contestMisses.isNotEmpty) {
-      final p = contestMisses.first;
-      final code = _problemCode(p);
       insight =
-          '${acc.round()}% solve rate near $bandText • Left Problem $code unsolved.';
-    } else if (tier == MasteryTier.strong) {
-      insight = 'Reliable conversion — ${v.solved} of ${v.attempted} solved around $bandText.';
-    } else if (tier == MasteryTier.medium) {
-      insight = 'Consistent mid-band pace — ${v.solved} of ${v.attempted} solved near $bandText.';
+          '$record. Try Problem ${_problemCode(contestMisses.first)} from this round.';
     } else {
-      insight =
-          '${v.solved} of ${v.attempted} solved near $bandText — prime target to raise contest ceiling.';
+      insight = '$record.';
     }
 
     final item = TopicInsight(
-      displayName: topic,
-      ratingBand: v.band,
+      displayName: legacy ? '$topic · ${v.ratingBand}' : topic,
+      ratingBand: v.ratingBand,
       solved: v.solved,
       attempted: v.attempted,
       wrongAttempts: v.wrongAttempts,
@@ -293,6 +267,13 @@ ContestBreakdownInsights buildContestBreakdownInsights(
     );
 
     if (isFocus) {
+      if (metrics.signals != null &&
+          !metrics.weakestTags
+              .take(1)
+              .map(formatCoachTopicName)
+              .contains(topic)) {
+        continue;
+      }
       focusAreas.add(item);
     } else {
       strengths.add(item);
@@ -317,20 +298,66 @@ ContestBreakdownInsights buildContestBreakdownInsights(
   return (strengths: full.strengths, focusAreas: full.focusAreas);
 }
 
-/// Generates a specific, plain-English time-loss highlight when breakdown exists.
-String? humanTimeLossHighlight(ContestAutopsyMetrics metrics) {
-  final penalized = metrics.problemBreakdown
-      .where((p) => p.wrongSubmissions > 0 && p.penaltyMinutesLost > 0)
-      .toList();
-  if (penalized.isEmpty) return null;
-  penalized.sort((a, b) {
-    final cmp = b.penaltyMinutesLost.compareTo(a.penaltyMinutesLost);
-    return cmp != 0 ? cmp : b.wrongSubmissions.compareTo(a.wrongSubmissions);
-  });
-  final top = penalized.first;
-  final label = top.index.isNotEmpty ? top.index : top.problemId;
-  final word = top.wrongSubmissions == 1 ? 'attempt' : 'attempts';
-  return '${top.wrongSubmissions} wrong $word on Problem $label cost you ${top.penaltyMinutesLost} minutes.';
+String? problemLink(String value) {
+  final uri = Uri.tryParse(value.trim());
+  if (uri == null || uri.scheme != 'https') return null;
+  const hosts = {
+    'codeforces.com',
+    'atcoder.jp',
+    'leetcode.com',
+    'www.leetcode.com',
+    'www.codechef.com',
+    'codechef.com'
+  };
+  if (!hosts.contains(uri.host) || uri.userInfo.isNotEmpty) return null;
+  final isProblem = switch (uri.host) {
+    'atcoder.jp' => uri.path.contains('/tasks/'),
+    'codeforces.com' => uri.path.contains('/problem/'),
+    _ => uri.path.contains('/problems/'),
+  };
+  return isProblem && uri.pathSegments.where((s) => s.isNotEmpty).length >= 2
+      ? uri.toString()
+      : null;
+}
+
+String contestSummary(ContestAutopsyMetrics metrics) {
+  if (metrics.totalProblems <= 0) return 'Limited contest data';
+  final solved = metrics.solvedCount;
+  final remaining = metrics.attemptedCount - solved;
+  if (remaining > 0) {
+    return 'You solved $solved of ${metrics.attemptedCount} problems you tried.';
+  }
+  if (solved == 0) return 'No attempts recorded for this round.';
+  if (solved == 1) return 'You solved the one problem you tried.';
+  return 'You solved all $solved problems you tried.';
+}
+
+String nextPracticeStep(ContestCoachReport report) {
+  if (report.metrics.lowDataMode) {
+    return 'Start with 10–15 problems in your rating band and enter 2 live contests.';
+  }
+  if (report.metrics.signals != null &&
+      report.rankCostAnalysis.trim().isNotEmpty) {
+    return report.rankCostAnalysis;
+  }
+  final problems = report.metrics.problemBreakdown;
+  final retry = problems.where((p) => !p.solved && p.attempts > 0).firstOrNull;
+  if (retry != null) {
+    final topic = retry.tags.isEmpty
+        ? ''
+        : ' (${formatCoachTopicName(retry.tags.first)})';
+    final action = retry.verdicts
+            .any((v) => v.toUpperCase().contains('TIME_LIMIT'))
+        ? 'Check the running time on the largest input.'
+        : 'Find a small input that breaks your solution, then test the fix.';
+    return 'Retry Problem ${_problemCode(retry)}$topic. $action';
+  }
+  final target =
+      report.immediateUpsolve ?? report.recommendedProblems.firstOrNull;
+  if (target != null) {
+    return 'Try ${target.name} without the editorial. Write down the idea before coding.';
+  }
+  return 'Review your submissions and note one change to try in your next contest.';
 }
 
 class RoadmapStep {
@@ -374,7 +401,8 @@ RoadmapStep parseRoadmapStep(int index, String raw) {
     'Virtual Mashup',
     'Recap & Reset',
   ];
-  final title = index < fallbackTitles.length ? fallbackTitles[index] : 'Day $day Focus';
+  final title =
+      index < fallbackTitles.length ? fallbackTitles[index] : 'Day $day Focus';
   return RoadmapStep(dayNumber: day, title: title, detail: text);
 }
 

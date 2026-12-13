@@ -4,29 +4,49 @@ import '../../../core/theme/app_palette.dart';
 import '../../../core/theme/app_text.dart';
 import '../../../core/utils/format.dart';
 import '../../../core/widgets/k_widgets.dart';
+import '../../../data/models/platform.dart';
 import '../../../data/models/unified_profile.dart';
 
-/// "ACTIVITY HUB" bento grid: one big solved tile + contests and submissions tiles.
-class CumulativeStats extends StatelessWidget {
-  const CumulativeStats({super.key, required this.profiles});
+class ActivityHub extends StatelessWidget {
+  const ActivityHub({super.key, required this.profile});
 
-  final List<UnifiedProfile> profiles;
+  final UnifiedProfile profile;
 
   @override
   Widget build(BuildContext context) {
-    if (profiles.isEmpty) return const SizedBox.shrink();
     final dark = context.pal.isDark;
-
-    final solved = profiles.fold<int>(0, (a, p) => a + p.problemsSolved);
-    final submissions = profiles.fold<int>(0, (a, p) => a + p.totalSubmissions);
-    final contests = profiles.fold<int>(0, (a, p) => a + p.totalContests);
+    final platform = Platforms.of(profile.platformId);
+    final solved = profile.problemsSolved;
+    final contests = profile.totalContests;
+    final submissions = profile.totalSubmissions;
+    final missingSubmissions = switch (profile.platformId) {
+      PlatformId.atcoder => submissions == 0,
+      PlatformId.codechef => submissions == 0 || submissions == solved,
+      _ => false,
+    };
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 0, 20, 26),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const SectionHeading('Activity Hub'),
+          Row(
+            children: [
+              const SectionHeading('Activity Hub'),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  '${platform.name} · @${profile.username}',
+                  textAlign: TextAlign.end,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppText.ui(
+                      size: 12,
+                      weight: FontWeight.w600,
+                      color: context.pal.onSurfaceVariant),
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 12),
           SizedBox(
             height: 155,
@@ -37,7 +57,9 @@ class CumulativeStats extends StatelessWidget {
                   child: Container(
                     padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
-                      color: dark ? const Color(0xFF132D20) : const Color(0xFFE8F5E9),
+                      color: dark
+                          ? const Color(0xFF132D20)
+                          : const Color(0xFFE8F5E9),
                       borderRadius: BorderRadius.circular(28),
                       border: Border.all(
                         color: dark
@@ -111,7 +133,9 @@ class CumulativeStats extends StatelessWidget {
                           icon: Icons.emoji_events_rounded,
                           value: formatInt(contests),
                           label: 'Contests',
-                          bg: dark ? const Color(0xFF2E2108) : const Color(0xFFFEF3C7),
+                          bg: dark
+                              ? const Color(0xFF2E2108)
+                              : const Color(0xFFFEF3C7),
                           border: dark
                               ? const Color(0x33FBBF24)
                               : const Color(0x26D97706),
@@ -133,9 +157,12 @@ class CumulativeStats extends StatelessWidget {
                       Expanded(
                         child: _SmallTile(
                           icon: Icons.code_rounded,
-                          value: formatInt(submissions),
+                          value:
+                              missingSubmissions ? '—' : formatInt(submissions),
                           label: 'Submissions',
-                          bg: dark ? const Color(0xFF112240) : const Color(0xFFDBEAFE),
+                          bg: dark
+                              ? const Color(0xFF112240)
+                              : const Color(0xFFDBEAFE),
                           border: dark
                               ? const Color(0x3360A5FA)
                               : const Color(0x262563EB),

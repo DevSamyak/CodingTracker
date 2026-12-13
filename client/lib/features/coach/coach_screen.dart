@@ -12,6 +12,7 @@ import '../../data/api/api_exception.dart';
 import '../../data/models/coach_report.dart';
 import '../../data/models/history.dart';
 import '../../data/models/platform.dart';
+import '../profile/history_providers.dart';
 import '../profile/profiles_provider.dart';
 import 'coach_copy.dart';
 import 'coach_provider.dart';
@@ -50,11 +51,18 @@ class _ContestCoachScreenState extends ConsumerState<ContestCoachScreen> {
     _handleController = TextEditingController();
     _contestIdController = TextEditingController();
     _initFromWidgetOrStore(initial: true);
-    _handleController.addListener(_onHandleChanged);
   }
 
-  void _onHandleChanged() {
-    if (mounted) setState(() {});
+  void _editInput({required bool handleChanged}) {
+    ref.read(coachAnalysisProvider.notifier).resetToIdle();
+    setState(() {
+      if (!handleChanged) _showManualContestInput = true;
+      if (handleChanged && !_showManualContestInput) {
+        _contestIdController.clear();
+      }
+      _contestTitleOverride = null;
+      _validationHint = null;
+    });
   }
 
   void _initFromWidgetOrStore({bool initial = false}) {
@@ -77,7 +85,9 @@ class _ContestCoachScreenState extends ConsumerState<ContestCoachScreen> {
 
     if (!initial) return;
 
-    if (latest != null && coachSupportedPlatforms.contains(latest.platformId)) {
+    if (widgetHandle.isEmpty &&
+        latest != null &&
+        coachSupportedPlatforms.contains(latest.platformId)) {
       _platform = latest.platformId;
       _handleController.text = latest.handle;
       _contestIdController.text = latest.contestId;
@@ -86,9 +96,10 @@ class _ContestCoachScreenState extends ConsumerState<ContestCoachScreen> {
     }
 
     // Pick the first connected supported profile, otherwise Codeforces.
-    PlatformId initialPlatform = coachSupportedPlatforms.contains(widget.platform)
-        ? widget.platform
-        : PlatformId.codeforces;
+    PlatformId initialPlatform =
+        coachSupportedPlatforms.contains(widget.platform)
+            ? widget.platform
+            : PlatformId.codeforces;
     String initialHandle = widgetHandle;
 
     if (initialHandle.isEmpty) {
@@ -122,6 +133,7 @@ class _ContestCoachScreenState extends ConsumerState<ContestCoachScreen> {
     if (changed &&
         widget.handle.trim().isNotEmpty &&
         widget.contestId.trim().isNotEmpty) {
+      _showManualContestInput = false;
       _initFromWidgetOrStore();
       final nextKey = (
         platform: _platform,
@@ -137,7 +149,6 @@ class _ContestCoachScreenState extends ConsumerState<ContestCoachScreen> {
 
   @override
   void dispose() {
-    _handleController.removeListener(_onHandleChanged);
     _handleController.dispose();
     _contestIdController.dispose();
     super.dispose();
@@ -160,9 +171,8 @@ class _ContestCoachScreenState extends ConsumerState<ContestCoachScreen> {
     ref.read(coachAnalysisProvider.notifier).resetToIdle();
     setState(() {
       _platform = next;
-      if (nextHandle.isNotEmpty) {
-        _handleController.text = nextHandle;
-      }
+      _handleController.text = nextHandle;
+      _showManualContestInput = false;
       _contestIdController.clear();
       _contestTitleOverride = null;
       _validationHint = null;
@@ -170,8 +180,7 @@ class _ContestCoachScreenState extends ConsumerState<ContestCoachScreen> {
   }
 
   void _selectRecentContest(ContestResult contest) {
-    final cid = (contest.contestId ?? '').trim();
-    if (cid.isEmpty) return;
+    final cid = contest.selectionKey(_platform);
     final nextKey = (
       platform: _platform,
       handle: _handleController.text.trim(),
@@ -182,6 +191,7 @@ class _ContestCoachScreenState extends ConsumerState<ContestCoachScreen> {
     }
     setState(() {
       _contestIdController.text = cid;
+      _showManualContestInput = false;
       _contestTitleOverride = contest.event;
       _validationHint = null;
     });
@@ -189,7 +199,18 @@ class _ContestCoachScreenState extends ConsumerState<ContestCoachScreen> {
 
   void _triggerAnalyze({bool forceRegenerate = false}) {
     final handle = _handleController.text.trim();
-    final contestId = _contestIdController.text.trim();
+    var contestId = _contestIdController.text.trim();
+    if (_showManualContestInput) {
+      if (_platform == PlatformId.atcoder) {
+        contestId = contestId.toLowerCase().replaceAll(' ', '');
+      } else if (_platform == PlatformId.leetcode) {
+        contestId = contestId.toLowerCase().replaceAll(' ', '-');
+        if (int.tryParse(contestId) != null) {
+          contestId = 'weekly-contest-$contestId';
+        }
+      }
+      _contestIdController.text = contestId;
+    }
 
     if (handle.isEmpty) {
       setState(() {
@@ -199,8 +220,9 @@ class _ContestCoachScreenState extends ConsumerState<ContestCoachScreen> {
     }
     if (contestId.isEmpty) {
       setState(() {
-        _showManualContestInput = true;
-        _validationHint = 'Pick a recent contest chip or enter a contest ID.';
+        _validationHint = _showManualContestInput
+            ? 'Enter the contest you want to analyze.'
+            : 'Select a past contest or choose Custom ID.';
       });
       return;
     }
@@ -226,9 +248,23 @@ class _ContestCoachScreenState extends ConsumerState<ContestCoachScreen> {
     final headerTop = math.max(MediaQuery.paddingOf(context).top, 20.0) + 10;
     final canPop = Navigator.of(context).canPop();
 
+    final failure = analysisState.error;
+    final missingRoute = failure is ApiException &&
+        failure.isNotFound &&
+        failure.code != 'not_found';
     final loadedTitle = analysisState.valueOrNull?.metrics.contestName;
     final currentCid = _contestIdController.text.trim();
+    final handle = _handleController.text.trim();
+    final selectedRound = currentCid.isEmpty || handle.isEmpty
+        ? null
+        : ref
+            .watch(
+                contestHistoryProvider((platform: _platform, handle: handle)))
+            .valueOrNull
+            ?.where((round) => round.selectionKey(_platform) == currentCid)
+            .firstOrNull;
     final headerSubtitle = loadedTitle ??
+        selectedRound?.event ??
         _contestTitleOverride ??
         (currentCid.isNotEmpty
             ? '${Platforms.of(_platform).name} #$currentCid'
@@ -303,9 +339,15 @@ class _ContestCoachScreenState extends ConsumerState<ContestCoachScreen> {
                   activeHandle: _handleController.text,
                   activeContestId: _contestIdController.text,
                   showManualContestInput: _showManualContestInput,
+                  onHandleChanged: () => _editInput(handleChanged: true),
+                  onIdChanged: () => _editInput(handleChanged: false),
                   onSelectPlatform: _selectPlatform,
                   onSelectRecentContest: _selectRecentContest,
                   onToggleManualInput: () => setState(() {
+                    ref.read(coachAnalysisProvider.notifier).resetToIdle();
+                    _contestIdController.clear();
+                    _contestTitleOverride = null;
+                    _validationHint = null;
                     _showManualContestInput = !_showManualContestInput;
                   }),
                   onAnalyze: () => _triggerAnalyze(),
@@ -333,15 +375,26 @@ class _ContestCoachScreenState extends ConsumerState<ContestCoachScreen> {
                               '${Platforms.of(_platform).name} #$currentCid')
                           : null,
                     ),
-                  CoachAnalysisPhase.loading => const SteppedLoadingCard(),
+                  CoachAnalysisPhase.loading ||
+                  CoachAnalysisPhase.saving =>
+                    AnalysisLoadingCard(
+                        saving:
+                            analysisState.phase == CoachAnalysisPhase.saving),
+                  CoachAnalysisPhase.error
+                      when selectedRound != null && missingRoute =>
+                    _HistoryReview(
+                        round: selectedRound, onRetry: () => _triggerAnalyze()),
                   CoachAnalysisPhase.error => CoachErrorCard(
-                      message: analysisState.error is ApiException
-                          ? (analysisState.error! as ApiException).message
-                          : "Couldn't load this contest analysis yet.",
+                      message: missingRoute
+                          ? 'Detailed analysis is unavailable on this server. Select a past contest to view your recorded result.'
+                          : failure is ApiException
+                              ? failure.message
+                              : "Couldn't load this contest analysis yet.",
                       onRetry: () => _triggerAnalyze(),
                     ),
                   CoachAnalysisPhase.loaded => _CoachReportView(
                       report: analysisState.report!,
+                      round: selectedRound,
                       onRefresh: () => _triggerAnalyze(forceRegenerate: true),
                     ),
                 },
@@ -354,20 +407,74 @@ class _ContestCoachScreenState extends ConsumerState<ContestCoachScreen> {
   }
 }
 
+class _HistoryReview extends StatelessWidget {
+  const _HistoryReview(
+      {required this.round, required this.onRetry, this.historyOnly = true});
+
+  final bool historyOnly;
+
+  final ContestResult round;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final delta = round.ratingChange;
+    return KCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SectionHeading('Contest result'),
+          const SizedBox(height: 10),
+          Text(round.event,
+              style: AppText.ui(size: 17, weight: FontWeight.bold)),
+          if (round.solvedCount != null && round.totalProblems != null)
+            Text(
+                'Solved ${round.solvedCount} of ${round.totalProblems} problems'),
+          if (round.place > 0) Text('Rank #${round.place}'),
+          if (round.newRating != null)
+            Text('Rating after contest: ${round.newRating}'),
+          if (delta != null)
+            Text(delta == 0
+                ? 'Rating unchanged'
+                : 'Rating ${delta > 0 ? 'increased' : 'decreased'} by ${delta.abs()} points'),
+          const SizedBox(height: 10),
+          if (historyOnly)
+            const Text(
+                'Showing contest history. Detailed analysis is unavailable on this server.'),
+          TextButton(
+              onPressed: onRetry,
+              child: Text(historyOnly ? 'Retry analysis' : 'Refresh analysis')),
+        ],
+      ),
+    );
+  }
+}
+
 class _CoachReportView extends StatelessWidget {
   const _CoachReportView({
     required this.report,
+    required this.round,
     required this.onRefresh,
   });
 
   final ContestCoachReport report;
+  final ContestResult? round;
   final VoidCallback onRefresh;
 
   @override
   Widget build(BuildContext context) {
+    if (report.platformId == PlatformId.leetcode) {
+      final result = report.metrics.contestResult ?? round;
+      if (result == null) {
+        return const KCard(
+            child: Text('No matching LeetCode result for this round.'));
+      }
+      return _HistoryReview(
+          round: result, onRetry: onRefresh, historyOnly: false);
+    }
     final hasBreakdown = !buildContestBreakdownInsights(report.metrics).isEmpty;
-    final hasQuests =
-        report.immediateUpsolve != null || report.recommendedProblems.isNotEmpty;
+    final hasQuests = report.immediateUpsolve != null ||
+        report.recommendedProblems.isNotEmpty;
     final hasRoadmap = report.sevenDayMicroPlan.isNotEmpty;
 
     return Column(

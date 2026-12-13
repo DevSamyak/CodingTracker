@@ -44,7 +44,7 @@ class ContestHistory extends ConsumerWidget {
             profile.platformId == PlatformId.atcoder ||
             profile.platformId == PlatformId.leetcode;
         void openAnalysis(ContestResult entry) {
-          final cid = entry.contestId?.trim() ?? '';
+          final cid = entry.selectionKey(profile.platformId);
           if (!supportsCoach || cid.isEmpty) return;
           HapticFeedback.lightImpact();
           final router = GoRouter.maybeOf(context);
@@ -81,11 +81,10 @@ class ContestHistory extends ConsumerWidget {
           children: [
             for (var i = 0; i < entries.length; i++)
               InkWell(
-                onTap: supportsCoach && (entries[i].contestId ?? '').isNotEmpty
-                    ? () => openAnalysis(entries[i])
-                    : null,
+                onTap: supportsCoach ? () => openAnalysis(entries[i]) : null,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
+                  padding:
+                      const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
                   decoration: BoxDecoration(
                     border: i < entries.length - 1
                         ? Border(
@@ -145,8 +144,7 @@ class ContestHistory extends ConsumerWidget {
                           ],
                         ),
                       ),
-                      if (supportsCoach &&
-                          (entries[i].contestId ?? '').isNotEmpty) ...[
+                      if (supportsCoach) ...[
                         const SizedBox(width: 8),
                         GestureDetector(
                           onTap: () => openAnalysis(entries[i]),
@@ -201,7 +199,8 @@ class _Delta extends StatelessWidget {
     if (c == null) {
       return Text(
         '—',
-        style: AppText.ui(size: 11, weight: FontWeight.w500, color: pal.outline),
+        style:
+            AppText.ui(size: 11, weight: FontWeight.w500, color: pal.outline),
       );
     }
     final up = c >= 0;
