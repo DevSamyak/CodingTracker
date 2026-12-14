@@ -26,10 +26,6 @@ On a physical device, pass your host machine's reachable address via `API_BASE_U
 ## Android toolchain
 Configured for Gradle `9.3.1`, Android Gradle Plugin `9.1.1`, and Kotlin `2.4.10`.
 
-## Firebase configuration
-
-For Android builds, place your project's `google-services.json` in `android/app/`. For iOS builds, place `GoogleService-Info.plist` in `ios/Runner/`. Keep Firebase configuration, environment files, and signing keys local and untracked.
-
 ## Verification
 
 ```sh

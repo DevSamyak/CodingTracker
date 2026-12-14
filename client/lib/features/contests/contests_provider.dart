@@ -89,9 +89,15 @@ class ContestsNotifier extends Notifier<ContestsState> {
         isStale: res.stale,
       );
       try {
+        final settings = ref.read(settingsProvider);
         await ref.read(notificationServiceProvider).scheduleAll(
               upcoming,
-              enabled: ref.read(settingsProvider).notificationsEnabled,
+              enabled: settings.notificationsEnabled,
+              allowedPlatforms: settings.alertPlatforms,
+              spicyTone: settings.alertTone == AlertTone.spicy,
+              quietHoursEnabled: settings.quietHoursEnabled,
+              quietStart: settings.quietStart,
+              quietEnd: settings.quietEnd,
             );
       } catch (e) {
         if (kDebugMode) debugPrint('Failed to schedule notifications: $e');
@@ -121,9 +127,14 @@ class ContestsNotifier extends Notifier<ContestsState> {
     final service = ref.read(notificationServiceProvider);
 
     if (enable) {
+      final settings = ref.read(settingsProvider);
       final result = await service.scheduleReminder(
         contest,
-        enabled: ref.read(settingsProvider).notificationsEnabled,
+        enabled: settings.notificationsEnabled,
+        spicyTone: settings.alertTone == AlertTone.spicy,
+        quietHoursEnabled: settings.quietHoursEnabled,
+        quietStart: settings.quietStart,
+        quietEnd: settings.quietEnd,
       );
       if (result != ReminderResult.scheduled) return result;
     } else {

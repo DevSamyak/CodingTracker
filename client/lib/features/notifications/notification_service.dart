@@ -7,8 +7,36 @@ import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
 import '../../data/models/contest.dart';
+import '../../data/models/platform.dart';
 
 enum ReminderResult { scheduled, disabled, permissionDenied, tooLate, unavailable }
+
+int? _parseHhMmMinutes(String raw) {
+  final parts = raw.trim().split(':');
+  if (parts.length != 2) return null;
+  final h = int.tryParse(parts[0]);
+  final m = int.tryParse(parts[1]);
+  if (h == null || m == null || h < 0 || h > 23 || m < 0 || m > 59) {
+    return null;
+  }
+  return h * 60 + m;
+}
+
+/// Returns true when [localTime] falls inside the quiet window `[start, end)`.
+bool isInQuietHours(
+  DateTime localTime, {
+  required bool enabled,
+  required String start,
+  required String end,
+}) {
+  if (!enabled) return false;
+  final s = _parseHhMmMinutes(start);
+  final e = _parseHhMmMinutes(end);
+  if (s == null || e == null || s == e) return false;
+  final nowMins = localTime.hour * 60 + localTime.minute;
+  if (s < e) return nowMins >= s && nowMins < e;
+  return nowMins >= s || nowMins < e;
+}
 
 /// Local contest reminders. Port of services/notificationService.ts:
 /// reminders fire 60 and 15 minutes before start, only for contests the user
@@ -134,17 +162,36 @@ class NotificationService {
         : AndroidScheduleMode.inexactAllowWhileIdle;
   }
 
-  Future<int> _scheduleContest(Contest c, AndroidScheduleMode mode) async {
+  Future<int> _scheduleContest(
+    Contest c,
+    AndroidScheduleMode mode, {
+    bool spicyTone = true,
+    bool quietHoursEnabled = false,
+    String quietStart = '23:00',
+    String quietEnd = '07:00',
+  }) async {
     var count = 0;
     final now = DateTime.now();
     for (final minutes in reminderMinutes) {
       final trigger = c.startTime.subtract(Duration(minutes: minutes));
       if (!trigger.isAfter(now)) continue;
+      if (isInQuietHours(
+        trigger.toLocal(),
+        enabled: quietHoursEnabled,
+        start: quietStart,
+        end: quietEnd,
+      )) {
+        continue;
+      }
+      final title = spicyTone ? '🔥 ${c.name}' : '🏆 ${c.name}';
+      final body = spicyTone
+          ? 'Starts in ${minutes}m! Open Codly and lock in.'
+          : 'Starts in $minutes minutes! Open Codly to join.';
       try {
         await _plugin.zonedSchedule(
           notificationId(c.id, minutes),
-          '🏆 ${c.name}',
-          'Starts in $minutes minutes! Open Codly to join.',
+          title,
+          body,
           tz.TZDateTime.from(trigger, tz.UTC),
           _details,
           androidScheduleMode: mode,
@@ -178,26 +225,14 @@ class NotificationService {
     }
   }
 
-  /// Displays a foreground remote push notification as a heads-up local alert.
-  Future<void> showRemoteAlert({
-    required String title,
-    required String body,
-    String route = '/contests',
-    String? dedupeTag,
-  }) async {
-    if (!_ready) return;
-    try {
-      final id = notificationId(dedupeTag ?? '$title|$body', 0);
-      await _plugin.show(id, title, body, _details, payload: route);
-    } catch (e) {
-      if (kDebugMode) debugPrint('[Notifications] showRemoteAlert failed: $e');
-    }
-  }
-
   /// Bell-icon toggle for a single contest.
   Future<ReminderResult> scheduleReminder(
     Contest contest, {
     required bool enabled,
+    bool spicyTone = true,
+    bool quietHoursEnabled = false,
+    String quietStart = '23:00',
+    String quietEnd = '07:00',
   }) async {
     if (!_ready) return ReminderResult.unavailable;
     await cancelReminder(contest); // never double-schedule
@@ -206,18 +241,39 @@ class NotificationService {
     if (!contest.startTime.isAfter(DateTime.now())) {
       return ReminderResult.tooLate;
     }
-    final scheduled = await _scheduleContest(contest, await _scheduleMode());
+    final scheduled = await _scheduleContest(
+      contest,
+      await _scheduleMode(),
+      spicyTone: spicyTone,
+      quietHoursEnabled: quietHoursEnabled,
+      quietStart: quietStart,
+      quietEnd: quietEnd,
+    );
     return scheduled > 0 ? ReminderResult.scheduled : ReminderResult.tooLate;
   }
 
   /// Re-creates every reminder after a contest sync (times can change upstream).
-  Future<void> scheduleAll(List<Contest> contests, {required bool enabled}) async {
+  Future<void> scheduleAll(
+    List<Contest> contests, {
+    required bool enabled,
+    List<PlatformId>? allowedPlatforms,
+    bool spicyTone = true,
+    bool quietHoursEnabled = false,
+    String quietStart = '23:00',
+    String quietEnd = '07:00',
+  }) async {
     if (!_ready) return;
     if (!enabled) {
       await cancelAll();
       return;
     }
-    final wanted = contests.where((c) => c.reminderSet).toList();
+    final wanted = contests.where((c) {
+      if (!c.reminderSet) return false;
+      if (allowedPlatforms != null && !allowedPlatforms.contains(c.platformId)) {
+        return false;
+      }
+      return true;
+    }).toList();
     if (wanted.isEmpty) {
       await cancelAll();
       return;
@@ -233,7 +289,14 @@ class NotificationService {
     var scheduled = 0;
     for (final c in wanted) {
       if (scheduled >= _maxScheduled) break;
-      scheduled += await _scheduleContest(c, mode);
+      scheduled += await _scheduleContest(
+        c,
+        mode,
+        spicyTone: spicyTone,
+        quietHoursEnabled: quietHoursEnabled,
+        quietStart: quietStart,
+        quietEnd: quietEnd,
+      );
     }
   }
 }

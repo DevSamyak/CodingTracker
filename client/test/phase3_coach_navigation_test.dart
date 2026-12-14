@@ -16,7 +16,6 @@ import 'package:cpclient/features/coach/coach_screen.dart';
 import 'package:cpclient/features/home/home_widget_sync.dart';
 import 'package:cpclient/features/home/widgets/activity_hub.dart';
 import 'package:cpclient/features/home/widgets/profile_carousel.dart';
-import 'package:cpclient/features/notifications/fcm_bridge.dart';
 import 'package:cpclient/features/notifications/notification_service.dart';
 import 'package:cpclient/features/profile/contest_history.dart';
 import 'package:dio/dio.dart';
@@ -26,32 +25,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
 import 'memory_store.dart';
-
-class _FakeNoopPushDriver implements PushMessagingDriver {
-  @override
-  Future<bool> initialize() async => false;
-
-  @override
-  Future<String?> getToken() async => null;
-
-  @override
-  Stream<IncomingPushMessage> get onForegroundMessage => const Stream.empty();
-
-  @override
-  Stream<IncomingPushMessage> get onMessageOpenedApp => const Stream.empty();
-
-  @override
-  Future<IncomingPushMessage?> getInitialMessage() async => null;
-
-  @override
-  Stream<String> get onTokenRefresh => const Stream.empty();
-
-  @override
-  Future<void> subscribeToTopic(String topic) async {}
-
-  @override
-  Future<void> unsubscribeFromTopic(String topic) async {}
-}
 
 class _FakeNoopWidgetDriver implements HomeWidgetDriver {
   @override
@@ -423,12 +396,6 @@ void main() {
       ));
       final completer = Completer<ContestCoachReport>();
       final api = _FakeNavigationApi(_richSampleReport(), completer: completer);
-      final push = FcmBridge(
-        localNotifications: NotificationService(),
-        driver: _FakeNoopPushDriver(),
-        api: api,
-        store: store,
-      );
       final widgetSync = HomeWidgetSync(driver: _FakeNoopWidgetDriver());
 
       tester.view.physicalSize = const Size(800, 1400);
@@ -440,7 +407,6 @@ void main() {
           overrides: [
             localStoreProvider.overrideWithValue(store),
             apiProvider.overrideWithValue(api),
-            fcmBridgeProvider.overrideWithValue(push),
             homeWidgetSyncProvider.overrideWithValue(widgetSync),
             notificationServiceProvider
                 .overrideWithValue(NotificationService()),

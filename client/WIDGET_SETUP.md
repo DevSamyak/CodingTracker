@@ -1,4 +1,4 @@
-# Codly Home Screen Widget & Push Notification Setup
+# Codly Home Screen Widget Setup
 
 ## Shared Payload Contract (`home_widget`)
 `HomeWidgetSync` (`lib/features/home/home_widget_sync.dart`) writes these keys into shared native storage (`AppGroup`: `group.com.example.cpclient.widget`):
@@ -29,8 +29,3 @@
    let streak = defaults?.integer(forKey: "streak_days") ?? 0
    ```
 5. Keep `widgetKind` equal to `KronoHomeWidget` to match `HomeWidgetSync.iosWidgetKind`.
-
-## Firebase Cloud Messaging (Optional Local / Required for Store Push)
-- Android: place your Firebase `google-services.json` in `client/android/app/` and apply the `com.google.gms.google-services` Gradle plugin for production builds.
-- iOS: place `GoogleService-Info.plist` in `client/ios/Runner/` and enable **Push Notifications** + **Background Modes -> Remote notifications** in Xcode.
-- When Firebase config files are omitted locally, `FcmBridge` cleanly falls back to local notifications without crashing app startup.

@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:cpclient/core/storage/local_store.dart';
 import 'package:cpclient/core/theme/accent_palette.dart';
 import 'package:cpclient/core/theme/app_theme.dart';
@@ -9,7 +7,6 @@ import 'package:cpclient/data/models/contest.dart';
 import 'package:cpclient/data/models/platform.dart';
 import 'package:cpclient/features/home/home_widget_sync.dart';
 import 'package:cpclient/features/home/streak_provider.dart';
-import 'package:cpclient/features/notifications/fcm_bridge.dart';
 import 'package:cpclient/features/notifications/notification_service.dart';
 import 'package:cpclient/features/settings/settings_screen.dart';
 import 'package:dio/dio.dart';
@@ -22,109 +19,11 @@ import 'memory_store.dart';
 class _FakeKronoApi extends KronoApi {
   _FakeKronoApi() : super(Dio());
 
-  final List<Map<String, dynamic>> registerCalls = [];
-  final List<Map<String, dynamic>> preferenceCalls = [];
-
   @override
   Future<void> warmUp() async {}
-
-  @override
-  Future<Map<String, dynamic>> registerNotificationDevice({
-    required String token,
-    String? deviceId,
-    required String timezone,
-    required List<PlatformId> platforms,
-    String? quietStart,
-    String? quietEnd,
-    required String tone,
-    int dailyCap = 3,
-    List<({PlatformId platform, String handle})>? handles,
-    List<({PlatformId platform, String handle, int? lastRating})>? rivals,
-    bool? streakActiveToday,
-  }) async {
-    final payload = {
-      'token': token,
-      'deviceId': deviceId,
-      'timezone': timezone,
-      'platforms': [for (final p in platforms) p.name],
-      'quietStart': quietStart,
-      'quietEnd': quietEnd,
-      'tone': tone,
-      'dailyCap': dailyCap,
-    };
-    registerCalls.add(payload);
-    return payload;
-  }
-
-  @override
-  Future<Map<String, dynamic>> updateNotificationPreferences({
-    required String token,
-    String? timezone,
-    List<PlatformId>? platforms,
-    String? quietStart,
-    String? quietEnd,
-    bool clearQuietHours = false,
-    String? tone,
-    int? dailyCap,
-    List<({PlatformId platform, String handle})>? handles,
-    List<({PlatformId platform, String handle, int? lastRating})>? rivals,
-    bool? streakActiveToday,
-  }) async {
-    final payload = {
-      'token': token,
-      if (platforms != null) 'platforms': [for (final p in platforms) p.name],
-      if (tone != null) 'tone': tone,
-      'clearQuietHours': clearQuietHours,
-    };
-    preferenceCalls.add(payload);
-    return payload;
-  }
-}
-
-class _FakePushDriver implements PushMessagingDriver {
-  final List<String> subscribed = [];
-  final List<String> unsubscribed = [];
-  final StreamController<String> tokenCtrl = StreamController.broadcast();
-  final StreamController<IncomingPushMessage> fgCtrl =
-      StreamController.broadcast();
-  final StreamController<IncomingPushMessage> openCtrl =
-      StreamController.broadcast();
-
-  @override
-  Future<bool> initialize() async => true;
-
-  @override
-  Future<String?> getToken() async => 'fcm-fake-token';
-
-  @override
-  Stream<String> get onTokenRefresh => tokenCtrl.stream;
-
-  @override
-  Stream<IncomingPushMessage> get onForegroundMessage => fgCtrl.stream;
-
-  @override
-  Stream<IncomingPushMessage> get onMessageOpenedApp => openCtrl.stream;
-
-  @override
-  Future<IncomingPushMessage?> getInitialMessage() async => null;
-
-  @override
-  Future<void> subscribeToTopic(String topic) async => subscribed.add(topic);
-
-  @override
-  Future<void> unsubscribeFromTopic(String topic) async =>
-      unsubscribed.add(topic);
-
-  Future<void> close() async {
-    await tokenCtrl.close();
-    await fgCtrl.close();
-    await openCtrl.close();
-  }
 }
 
 class _FakeNotificationService extends NotificationService {
-  final List<({String title, String body, String route})> shownAlerts = [];
-
   @override
   Future<void> init() async {}
 
@@ -135,17 +34,15 @@ class _FakeNotificationService extends NotificationService {
   Future<void> cancelAll() async {}
 
   @override
-  Future<void> scheduleAll(List<Contest> contests, {required bool enabled}) async {}
-
-  @override
-  Future<void> showRemoteAlert({
-    required String title,
-    required String body,
-    String route = '/contests',
-    String? dedupeTag,
-  }) async {
-    shownAlerts.add((title: title, body: body, route: route));
-  }
+  Future<void> scheduleAll(
+    List<Contest> contests, {
+    required bool enabled,
+    List<PlatformId>? allowedPlatforms,
+    bool spicyTone = true,
+    bool quietHoursEnabled = false,
+    String quietStart = '23:00',
+    String quietEnd = '07:00',
+  }) async {}
 }
 
 class _FakeWidgetDriver implements HomeWidgetDriver {
@@ -176,64 +73,34 @@ void main() {
   });
 
   group('Phase 2 retention & home widget', () {
-    test('FcmBridge subscribes/unsubscribes topics and routes opened notifications',
-        () async {
-      final driver = _FakePushDriver();
-      final notif = _FakeNotificationService();
-      final api = _FakeKronoApi();
-      final navigated = <String>[];
-      final bridge = FcmBridge(
-        localNotifications: notif,
-        store: store,
-        api: api,
-        driver: driver,
-      );
-
-      var tone = 'spicy';
-      await bridge.start(
-        onNavigate: navigated.add,
-        syncDevice: () => bridge.syncRegistration(
-          platforms: const [PlatformId.codeforces, PlatformId.leetcode],
-          notificationsEnabled: true,
-          tone: tone,
+    test('isInQuietHours handles overnight and daytime quiet windows', () {
+      expect(
+        isInQuietHours(
+          DateTime(2026, 12, 5, 23, 30),
+          enabled: true,
+          start: '23:00',
+          end: '07:00',
         ),
+        isTrue,
       );
-
-      expect(driver.subscribed, ['alerts_codeforces', 'alerts_leetcode']);
-      expect(api.registerCalls.length, 1);
-      expect(api.registerCalls.first['token'], 'fcm-fake-token');
-
-      tone = 'professional';
-      driver.tokenCtrl.add('rotated-test-token');
-      await Future<void>.delayed(Duration.zero);
-      expect(api.registerCalls.last['token'], 'rotated-test-token');
-      expect(api.registerCalls.last['tone'], 'professional');
-      expect(driver.subscribed, hasLength(2));
-
-      driver.fgCtrl.add(
-        const IncomingPushMessage(
-          title: 'LOCK IN!',
-          body: 'Starts in 10m',
-          data: {'route': '/contests'},
+      expect(
+        isInQuietHours(
+          DateTime(2026, 12, 5, 14, 0),
+          enabled: true,
+          start: '23:00',
+          end: '07:00',
         ),
+        isFalse,
       );
-      driver.openCtrl.add(
-        const IncomingPushMessage(
-          title: 'Overtake!',
-          body: 'Passed you',
-          data: {'route': '/rivals'},
+      expect(
+        isInQuietHours(
+          DateTime(2026, 12, 5, 23, 30),
+          enabled: false,
+          start: '23:00',
+          end: '07:00',
         ),
+        isFalse,
       );
-      await Future<void>.delayed(Duration.zero);
-
-      expect(notif.shownAlerts.length, 1);
-      expect(navigated, ['/rivals']);
-
-      await bridge.syncTopics(const [PlatformId.codeforces], enabled: true);
-      expect(driver.unsubscribed, ['alerts_leetcode']);
-
-      await bridge.dispose();
-      await driver.close();
     });
 
     testWidgets('Contest filters show four platforms and retry a failed fetch', (tester) async {
@@ -315,17 +182,6 @@ void main() {
         (tester) async {
       final fakeNotif = _FakeNotificationService();
       final fakeApi = _FakeKronoApi();
-      final fakeDriver = _FakePushDriver();
-      final bridge = FcmBridge(
-        localNotifications: fakeNotif,
-        store: store,
-        api: fakeApi,
-        driver: fakeDriver,
-      );
-      addTearDown(() async {
-        await bridge.dispose();
-        await fakeDriver.close();
-      });
 
       tester.view.physicalSize = const Size(800, 1200);
       tester.view.devicePixelRatio = 1.0;
@@ -337,7 +193,6 @@ void main() {
             localStoreProvider.overrideWithValue(store),
             notificationServiceProvider.overrideWithValue(fakeNotif),
             apiProvider.overrideWithValue(fakeApi),
-            fcmBridgeProvider.overrideWithValue(bridge),
           ],
           child: MaterialApp(
             theme: buildTheme(isDark: false, accent: AccentName.emerald),

@@ -13,7 +13,6 @@ import '../../core/widgets/k_widgets.dart';
 import '../../core/widgets/scale_pressable.dart';
 import '../../data/models/platform.dart';
 import '../../data/models/unified_profile.dart';
-import '../notifications/fcm_bridge.dart';
 import '../profile/profiles_provider.dart';
 import '../shared/toast_provider.dart';
 import 'settings_provider.dart';
@@ -131,7 +130,7 @@ class SettingsScreen extends ConsumerWidget {
                         _SettingRow(
                           icon: Icons.notifications_none_rounded,
                           title: 'Contest Alerts',
-                          description: 'Push notifications before contest start',
+                          description: 'Local reminders before contest start',
                           value: settings.notificationsEnabled,
                           onChanged: (v) {
                             HapticFeedback.lightImpact();
@@ -154,7 +153,7 @@ class SettingsScreen extends ConsumerWidget {
                           spacing: 8,
                           runSpacing: 8,
                           children: [
-                            for (final p in topicAlertPlatforms)
+                            for (final p in PlatformId.values)
                               FilterChip(
                                 label: Text(
                                   Platforms.of(p).name,

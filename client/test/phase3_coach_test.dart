@@ -228,7 +228,7 @@ void main() {
       final store = MemoryStore();
       final api = _FakeCoachApi(
         error: const ApiException(
-          'AI Coach limit reached (2 contest reviews per day).',
+          'AI Coach limit reached (5 contest analyses per day). Cached analyses remain unlimited.',
           code: 'rate_limited',
           statusCode: 429,
         ),
@@ -264,7 +264,9 @@ void main() {
 
       expect(api.calls, 1);
       expect(
-        find.text('AI Coach limit reached (2 contest reviews per day).'),
+        find.text(
+          'AI Coach limit reached (5 contest analyses per day). Cached analyses remain unlimited.',
+        ),
         findsOneWidget,
       );
       expect(find.text('Retry'), findsOneWidget);

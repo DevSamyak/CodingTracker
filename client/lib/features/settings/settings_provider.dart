@@ -3,13 +3,9 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/storage/local_store.dart';
-import '../../data/api/krono_api.dart';
 import '../../data/models/platform.dart';
 import '../contests/contests_provider.dart';
-import '../notifications/fcm_bridge.dart';
 import '../notifications/notification_service.dart';
-import '../profile/profiles_provider.dart';
-import '../rivals/rivals_provider.dart';
 
 enum AlertTone { spicy, professional }
 
@@ -17,7 +13,7 @@ class SettingsState {
   const SettingsState({
     this.notificationsEnabled = true,
     this.backgroundSyncEnabled = true,
-    this.alertPlatforms = topicAlertPlatforms,
+    this.alertPlatforms = PlatformId.values,
     this.alertTone = AlertTone.spicy,
     this.quietHoursEnabled = false,
     this.quietStart = '23:00',
@@ -31,10 +27,6 @@ class SettingsState {
   final bool quietHoursEnabled;
   final String quietStart;
   final String quietEnd;
-
-  List<String> get subscribedTopics => notificationsEnabled
-      ? [for (final p in alertPlatforms) topicNameForPlatform(p)]
-      : const [];
 
   ({String title, String body}) get previewCopy {
     switch (alertTone) {
@@ -87,7 +79,7 @@ class SettingsNotifier extends Notifier<SettingsState> {
     final store = ref.read(localStoreProvider);
     final rawPlatforms = store.getStringList(_platformsKey);
     final parsedPlatforms = rawPlatforms.isEmpty && !store.getBool('${_platformsKey}_set')
-        ? topicAlertPlatforms
+        ? PlatformId.values
         : [
             for (final raw in rawPlatforms)
               if (PlatformId.tryParse(raw) != null) PlatformId.tryParse(raw)!,
@@ -118,14 +110,9 @@ class SettingsNotifier extends Notifier<SettingsState> {
         await service.cancelAll();
       } else {
         await service.requestPermission();
-        await service.scheduleAll(
-          ref.read(contestsProvider).contests,
-          enabled: true,
-        );
+        await _rescheduleLocalAlerts();
       }
     } catch (_) {}
-
-    await _syncRemoteAndTopics();
   }
 
   Future<void> toggleBackgroundSync(bool enabled) async {
@@ -144,13 +131,13 @@ class SettingsNotifier extends Notifier<SettingsState> {
     final store = ref.read(localStoreProvider);
     await store.setBool('${_platformsKey}_set', true);
     await store.setStringList(_platformsKey, [for (final p in next) p.name]);
-    await _syncRemoteAndTopics();
+    await _rescheduleLocalAlerts();
   }
 
   Future<void> setAlertTone(AlertTone tone) async {
     state = state.copyWith(alertTone: tone);
     await ref.read(localStoreProvider).setString(_toneKey, tone.name);
-    await _syncRemotePreferencesOnly();
+    await _rescheduleLocalAlerts();
   }
 
   Future<void> setQuietHours({
@@ -167,50 +154,19 @@ class SettingsNotifier extends Notifier<SettingsState> {
     await store.setBool(_quietEnabledKey, state.quietHoursEnabled);
     await store.setString(_quietStartKey, state.quietStart);
     await store.setString(_quietEndKey, state.quietEnd);
-    await _syncRemotePreferencesOnly();
+    await _rescheduleLocalAlerts();
   }
 
-  Future<void> _syncRemoteAndTopics() async {
+  Future<void> _rescheduleLocalAlerts() async {
     try {
-      final bridge = ref.read(fcmBridgeProvider);
-      await bridge.syncTopics(
-        state.alertPlatforms,
-        enabled: state.notificationsEnabled,
-      );
-      await _syncRemotePreferencesOnly();
-    } catch (_) {}
-  }
-
-  Future<void> _syncRemotePreferencesOnly() async {
-    try {
-      final bridge = ref.read(fcmBridgeProvider);
-      final token = bridge.cachedToken;
-      if (token == null || token.isEmpty) return;
-
-      final profiles = ref.read(profilesProvider).profiles;
-      final rivals = ref.read(rivalsProvider).rivals;
-      await ref.read(apiProvider).updateNotificationPreferences(
-            token: token,
-            timezone: resolveDeviceIanaTimezone(),
-            platforms: state.notificationsEnabled
-                ? state.alertPlatforms
-                : const <PlatformId>[],
-            quietStart: state.quietHoursEnabled ? state.quietStart : null,
-            quietEnd: state.quietHoursEnabled ? state.quietEnd : null,
-            clearQuietHours: !state.quietHoursEnabled,
-            tone: state.alertTone.name,
-            handles: [
-              for (final p in profiles)
-                (platform: p.platformId, handle: p.username),
-            ],
-            rivals: [
-              for (final r in rivals)
-                (
-                  platform: r.platformId,
-                  handle: r.username,
-                  lastRating: r.rating > 0 ? r.rating : null,
-                ),
-            ],
+      await ref.read(notificationServiceProvider).scheduleAll(
+            ref.read(contestsProvider).contests,
+            enabled: state.notificationsEnabled,
+            allowedPlatforms: state.alertPlatforms,
+            spicyTone: state.alertTone == AlertTone.spicy,
+            quietHoursEnabled: state.quietHoursEnabled,
+            quietStart: state.quietStart,
+            quietEnd: state.quietEnd,
           );
     } catch (_) {}
   }
