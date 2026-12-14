@@ -88,3 +88,21 @@ def test_coach_identity_comes_only_from_verified_session(api, monkeypatch):
         refused = api.post(url, headers={"X-Codly-Web": "1", "Origin": "https://unrelated.example.org"}, json=payload)
         assert refused.status_code == 403
         assert coach.contest_review.call_count == 2
+
+
+@pytest.mark.parametrize("host,expected", [
+    ("db.example.supabase.co", True),
+    ("aws-0-ap-south-1.pooler.supabase.com", True),
+    ("db.example.supabase.co.example.org", False),
+    ("db.example.org", False),
+])
+def test_supabase_ca_scope(host, expected):
+    with patch("app.db.session.create_async_engine") as engine:
+        Database(f"postgresql+asyncpg://{host}/postgres?sslmode=require")
+        context = engine.call_args.kwargs["connect_args"]["ssl"]
+        assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
+        assert any(
+            ("commonName", "Supabase Root 2021 CA") in field
+            for cert in context.get_ca_certs()
+            for field in cert["subject"]
+        ) is expected

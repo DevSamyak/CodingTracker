@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import ssl
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import AsyncIterator, Optional
 
 import certifi
@@ -40,6 +41,13 @@ class Database:
                 url = address.difference_update_query(["ssl", "sslmode", "sslrootcert", "channel_binding"])
                 # Supply public roots even when the container lacks a usable OS trust store.
                 context = ssl.create_default_context(cafile=certifi.where())
+                # Supabase signs database and pooler certificates with its own CA.
+                # https://supabase.com/docs/guides/platform/ssl-enforcement
+                host = address.host.lower()
+                if host.endswith(".pooler.supabase.com") or (
+                    host.startswith("db.") and host.endswith(".supabase.co")
+                ):
+                    context.load_verify_locations(cafile=str(Path(__file__).with_name("prod-ca-2021.crt")))
                 kwargs["connect_args"] = {"ssl": context}
             kwargs["pool_pre_ping"] = True
             kwargs["pool_size"] = 5
