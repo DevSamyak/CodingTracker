@@ -91,32 +91,29 @@
   gap: 12px;
   font-weight: 600;
 }
-.google {
-  background: #fff;
-  color: #171920;
-  border: 1px solid #12141a24;
-}
-.google:hover {
-  background: #f0eeff;
-}
 #google {
-  min-height: 40px;
   display: grid;
   place-items: center;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 48px;
+  width: min(100%, 400px);
+  margin-inline: auto;
+}
+/* Match Google's light widget so its transparent corners stay transparent in dark mode. */
+#google iframe {
+  color-scheme: light;
+  filter: drop-shadow(0 3px 7px #0002);
+}
+#google:focus-within {
+  outline: 2px solid var(--purple);
+  outline-offset: 2px;
+  border-radius: 999px;
 }
 .signin-buttons small {
   display: block;
   text-align: center;
   margin-top: 14px;
   line-height: 1.6;
-}
-#google {
-  min-height: 48px;
-  width: 100%;
-  grid-template-columns: minmax(0, 1fr);
-}
-#google button {
-  max-width: 400px;
 }
 #sign-in-message {
   font-size: 14px;
