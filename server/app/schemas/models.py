@@ -8,7 +8,7 @@ from typing import Dict, List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
-PlatformId = Literal["codeforces", "leetcode", "codechef", "atcoder", "geeksforgeeks", "topcoder", "hackerrank"]
+PlatformId = Literal["codeforces", "leetcode", "codechef", "atcoder"]
 ContestPhase = Literal["upcoming", "running", "finished"]
 
 
@@ -113,16 +113,15 @@ class ActivityResponse(CamelModel):
 
 
 class Potd(CamelModel):
-    platform: Literal["leetcode", "geeksforgeeks"]
+    platform: Literal["leetcode"]
     title: str
     url: str
-    difficulty: str  # Easy | Medium | Hard | Unknown | Click to Solve
+    difficulty: str  # Easy | Medium | Hard | Unknown
     date: str
 
 
 class PotdResponse(CamelModel):
     leetcode: Optional[Potd] = None
-    gfg: Optional[Potd] = None
 
 
 class BatchItem(CamelModel):
@@ -146,98 +145,6 @@ class BatchResponse(CamelModel):
     degraded_providers: List[str] = Field(default_factory=list)
     stale: bool = False
     synced_at: datetime = Field(default_factory=_utcnow)
-
-
-NotificationTone = Literal["spicy", "professional"]
-NotificationEventType = Literal[
-    "contest_24h",
-    "contest_1h_register",
-    "contest_10m",
-    "contest_delayed",
-    "rival_overtake",
-    "streak_rescue",
-]
-
-
-class HandleSyncItem(CamelModel):
-    platform_id: PlatformId
-    handle: str = Field(min_length=1, max_length=64)
-
-
-class RivalSyncItem(CamelModel):
-    platform_id: PlatformId
-    handle: str = Field(min_length=1, max_length=64)
-    last_rating: Optional[int] = None
-
-
-class DeviceRegistrationRequest(CamelModel):
-    token: str = Field(min_length=1, max_length=512)
-    device_id: Optional[str] = Field(default=None, max_length=128)
-    timezone: str = Field(default="UTC", min_length=1, max_length=64)
-    platforms: List[PlatformId] = Field(default_factory=lambda: ["codeforces", "leetcode", "codechef", "atcoder"])
-    quiet_start: Optional[str] = None
-    quiet_end: Optional[str] = None
-    tone: NotificationTone = "spicy"
-    daily_cap: int = Field(default=3, ge=0, le=20)
-    handles: Optional[List[HandleSyncItem]] = None
-    rivals: Optional[List[RivalSyncItem]] = None
-    streak_active_today: Optional[bool] = None
-
-
-class DevicePreferencesPatchRequest(CamelModel):
-    token: str = Field(min_length=1, max_length=512)
-    device_id: Optional[str] = Field(default=None, max_length=128)
-    timezone: Optional[str] = Field(default=None, min_length=1, max_length=64)
-    platforms: Optional[List[PlatformId]] = None
-    quiet_start: Optional[str] = None
-    quiet_end: Optional[str] = None
-    clear_quiet_hours: bool = False
-    tone: Optional[NotificationTone] = None
-    daily_cap: Optional[int] = Field(default=None, ge=0, le=20)
-    handles: Optional[List[HandleSyncItem]] = None
-    rivals: Optional[List[RivalSyncItem]] = None
-    streak_active_today: Optional[bool] = None
-
-
-class DevicePreferencesResponse(CamelModel):
-    token_registered: bool = True
-    device_id: Optional[str] = None
-    timezone: str
-    platforms: List[PlatformId]
-    quiet_start: Optional[str] = None
-    quiet_end: Optional[str] = None
-    tone: NotificationTone
-    daily_cap: int
-    topics: List[str] = Field(default_factory=list)
-    updated_at: datetime
-
-
-class DispatchDecision(CamelModel):
-    dedupe_key: str
-    event_type: NotificationEventType
-    channel: Literal["topic", "token"]
-    target: str
-    tone: NotificationTone
-    title: str
-    body: str
-    status: Literal[
-        "sent",
-        "dry_run",
-        "suppressed_dedupe",
-        "suppressed_quiet_hours",
-        "suppressed_daily_cap",
-        "failed",
-    ]
-    reason: Optional[str] = None
-    data: Dict[str, str] = Field(default_factory=dict)
-
-
-class DispatchAlertsResponse(CamelModel):
-    dry_run: bool
-    checked_at: datetime
-    sent_count: int
-    suppressed_count: int
-    decisions: List[DispatchDecision] = Field(default_factory=list)
 
 
 class ProblemCandidate(CamelModel):

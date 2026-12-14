@@ -5,8 +5,8 @@ import logging
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
-from ..core.cache import CacheManager
-from ..core.errors import AppError, BadRequestError, NotFoundError, UpstreamError
+from ..core.cache import CacheStore
+from ..core.errors import AppError, BadRequestError
 from ..providers.base import PlatformProvider, utcnow, validate_handle
 from ..schemas.models import (
     BatchItem,
@@ -40,19 +40,14 @@ class ProfileService:
     def __init__(
         self,
         providers: Dict[str, PlatformProvider],
-        cache: CacheManager,
+        cache: CacheStore,
         profile_ttl: float = 1800,
         history_ttl: float = 600,
-        *,
-        profile_hard_ttl: float = 86400,
-        history_hard_ttl: float = 21600,
     ):
         self._providers = providers
         self._cache = cache
         self._profile_ttl = profile_ttl
-        self._profile_hard_ttl = max(profile_ttl, profile_hard_ttl)
         self._history_ttl = history_ttl
-        self._history_hard_ttl = max(history_ttl, history_hard_ttl)
 
     def _provider(self, platform: str) -> PlatformProvider:
         try:
@@ -71,44 +66,24 @@ class ProfileService:
                 p = p.model_copy(update={"synced_at": p.last_updated})
             return p
 
-        try:
-            res = await self._cache.get_swr(
-                key,
-                soft_ttl=self._profile_ttl,
-                hard_ttl=self._profile_hard_ttl,
-                factory=fetch,
-                serializer=_serialize_profile,
-                deserializer=_deserialize_profile,
-                force=force,
+        res = await self._cache.get_or_fetch(
+            key,
+            self._profile_ttl,
+            fetch,
+            serialize=_serialize_profile,
+            deserialize=_deserialize_profile,
+            force=force,
+        )
+        if res.stale:
+            return res.value.model_copy(
+                update={
+                    "is_stale": True,
+                    "stale": True,
+                    "synced_at": res.value.synced_at or res.value.last_updated,
+                    "degraded_providers": [platform],
+                }
             )
-            if res.stale:
-                return res.value.model_copy(
-                    update={
-                        "is_stale": True,
-                        "stale": True,
-                        "synced_at": res.value.synced_at or res.value.last_updated,
-                    }
-                )
-            return res.value
-        except (UpstreamError, Exception) as exc:
-            if isinstance(exc, (BadRequestError, NotFoundError)):
-                raise
-            stale = await self._cache.get_stale(
-                key,
-                hard_ttl=self._profile_hard_ttl,
-                deserializer=_deserialize_profile,
-            )
-            if stale is not None:
-                log.warning("Serving stale cached profile for %s:%s after error: %r", platform, handle, exc)
-                return stale.value.model_copy(
-                    update={
-                        "is_stale": True,
-                        "stale": True,
-                        "synced_at": stale.value.synced_at or stale.value.last_updated,
-                        "degraded_providers": [platform],
-                    }
-                )
-            raise
+        return res.value
 
     async def batch(self, items: List[BatchItem], *, force: bool = False) -> List[BatchResult]:
         async def one(item: BatchItem) -> BatchResult:
@@ -158,13 +133,12 @@ class ProfileService:
     async def _results(self, platform: str, handle: str) -> List[ContestResult]:
         handle = validate_handle(handle)
         provider = self._provider(platform)
-        res = await self._cache.get_swr(
+        res = await self._cache.get_or_fetch(
             f"results:{platform}:{handle}",
-            soft_ttl=self._history_ttl,
-            hard_ttl=self._history_hard_ttl,
-            factory=lambda: provider.contest_results(handle),
-            serializer=_serialize_results,
-            deserializer=_deserialize_results,
+            self._history_ttl,
+            lambda: provider.contest_results(handle),
+            serialize=_serialize_results,
+            deserialize=_deserialize_results,
         )
         return res.value
 
@@ -182,10 +156,9 @@ class ProfileService:
     async def activity(self, platform: str, handle: str, tz_offset_minutes: int, limit: int) -> Dict[str, int]:
         handle = validate_handle(handle)
         provider = self._provider(platform)
-        res = await self._cache.get_swr(
+        res = await self._cache.get_or_fetch(
             f"activity:{platform}:{handle}:{tz_offset_minutes}:{limit}",
-            soft_ttl=self._history_ttl,
-            hard_ttl=self._history_hard_ttl,
-            factory=lambda: provider.activity(handle, tz_offset_minutes, limit),
+            self._history_ttl,
+            lambda: provider.activity(handle, tz_offset_minutes, limit),
         )
         return res.value

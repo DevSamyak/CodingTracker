@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from sqlalchemy import select
+
 from ..core.errors import BadRequestError, NotFoundError
-from ..db.repositories import CatalogRepository, InMemoryCatalogRepository
+from ..db.models import ProblemCatalog
+from ..db.session import Database
 from ..providers.base import HttpClient, validate_handle
 from ..providers.codeforces import BASE as CF_BASE
 from ..providers.leetcode import GRAPHQL as LC_GRAPHQL
@@ -488,17 +492,72 @@ def _build_candidate_reason(
     return " • ".join(parts)
 
 
+async def _find_catalog_candidates(
+    db: Database,
+    platform_id: str,
+    *,
+    min_rating: int,
+    max_rating: int,
+    target_tags: List[str],
+    exclude_ids: set[str],
+    limit: int = 5,
+) -> List[ProblemCandidate]:
+    async with db.session() as sess:
+        rows = (await sess.execute(select(ProblemCatalog).where(ProblemCatalog.platform_id == platform_id))).scalars().all()
+
+    wanted_tags = {t.lower() for t in target_tags}
+    mid = (min_rating + max_rating) / 2.0
+    strict: List[Tuple[int, float, ProblemCandidate]] = []
+    relaxed: List[Tuple[int, float, ProblemCandidate]] = []
+
+    for row in rows:
+        if row.problem_id in exclude_ids:
+            continue
+        try:
+            raw_tags = json.loads(row.tags_json or "[]")
+            tags = [str(t) for t in raw_tags] if isinstance(raw_tags, list) else []
+        except Exception:
+            tags = []
+        cand = ProblemCandidate(
+            platform_id=row.platform_id,  # type: ignore[arg-type]
+            problem_id=row.problem_id,
+            name=row.name,
+            rating=row.rating,
+            tags=tags,
+            url=row.url,
+        )
+        overlap = sum(1 for t in cand.tags if t.lower() in wanted_tags)
+        dist = abs((cand.rating or mid) - mid)
+        if cand.rating is not None and min_rating <= cand.rating <= max_rating:
+            strict.append((-overlap, dist, cand))
+        elif cand.rating is None or (min_rating - 250 <= cand.rating <= max_rating + 250):
+            relaxed.append((-overlap, dist, cand))
+
+    strict.sort(key=lambda item: (item[0], item[1], item[2].problem_id))
+    relaxed.sort(key=lambda item: (item[0], item[1], item[2].problem_id))
+    chosen = [item[2] for item in strict[:limit]]
+    if len(chosen) < min(3, limit):
+        seen = {c.problem_id for c in chosen}
+        for _, _, item in relaxed:
+            if item.problem_id not in seen:
+                chosen.append(item)
+                seen.add(item.problem_id)
+            if len(chosen) >= limit:
+                break
+    return chosen
+
+
 class AnalyticsService:
     def __init__(
         self,
         *,
         http: HttpClient,
         profiles: ProfileService,
-        catalog_repo: CatalogRepository | InMemoryCatalogRepository,
+        db: Database,
     ):
         self._http = http
         self._profiles = profiles
-        self._catalog = catalog_repo
+        self._db = db
 
     async def build_autopsy(
         self,
@@ -587,7 +646,8 @@ class AnalyticsService:
         target_min = max(800, anchor_rating - 100)
         target_max = anchor_rating + 200
 
-        candidates = await self._catalog.find_candidates(
+        candidates = await _find_catalog_candidates(
+            self._db,
             platform_id,
             min_rating=target_min,
             max_rating=target_max,

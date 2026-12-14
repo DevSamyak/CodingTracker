@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query
 
-from ...core.rate_limit import client_identifier
 from ...deps import Services, get_services
 from ...schemas.models import (
     ActivityResponse,
@@ -19,36 +18,20 @@ router = APIRouter(prefix="/profiles", tags=["profiles"])
 
 @router.post("/batch", response_model=BatchResponse, summary="Refresh many profiles at once")
 async def batch_profiles(
-    request: Request,
     body: BatchRequest,
     force: bool = Query(False),
     svc: Services = Depends(get_services),
 ):
-    if force and svc.rate_limiter is not None:
-        await svc.rate_limiter.enforce(
-            f"force:profiles:{client_identifier(request)}",
-            limit=1,
-            window_seconds=300,
-            message="Force refresh is limited to once every 5 minutes.",
-        )
     return await svc.profiles.batch_response(body.items, force=force)
 
 
 @router.get("/{platform}/{handle}", response_model=UnifiedProfile)
 async def get_profile(
-    request: Request,
     platform: PlatformId,
     handle: str,
     force: bool = Query(False),
     svc: Services = Depends(get_services),
 ):
-    if force and svc.rate_limiter is not None:
-        await svc.rate_limiter.enforce(
-            f"force:profile:{platform}:{handle.lower()}:{client_identifier(request)}",
-            limit=1,
-            window_seconds=300,
-            message="Force refresh is limited to once every 5 minutes.",
-        )
     return await svc.profiles.profile(platform, handle, force=force)
 
 

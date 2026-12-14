@@ -3,14 +3,11 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from app.core.errors import NotFoundError, UpstreamError, UpstreamHTTPError
-from app.providers import atcoder, codechef, codeforces, geeksforgeeks, topcoder
+from app.providers import atcoder, codechef, codeforces
 from app.providers.atcoder import AtCoderProvider
 from app.providers.codechef import CodeChefProvider
 from app.providers.codeforces import CodeforcesProvider
-from app.providers.geeksforgeeks import GeeksForGeeksProvider
-from app.providers.hackerrank import HackerRankProvider
 from app.providers.leetcode import LeetCodeProvider
-from app.providers.topcoder import ClistClient, TopCoderProvider
 
 from .fakes import FakeHttp
 
@@ -274,71 +271,6 @@ class AtCoderTests(unittest.IsolatedAsyncioTestCase):
         out = await AtCoderProvider(FakeHttp(h)).upcoming_contests()
         self.assertEqual([c.external_id for c in out], ["abc400"])
         self.assertTrue(out[0].is_rated)
-
-
-GFG_HTML = r'''<script>{"name":"Gee Ek","profile_image_url":"https:\/\/media\/x.png","coding_score":456,"total_problems_solved":99,"problems_solved":88}</script>'''
-
-
-class OtherProviderTests(unittest.IsolatedAsyncioTestCase):
-    async def test_gfg(self):
-        p = await GeeksForGeeksProvider(FakeHttp(lambda *_: GFG_HTML)).profile("gee")
-        self.assertEqual((p.rating, p.problems_solved, p.display_name), (456, 88, "Gee Ek"))
-        self.assertEqual(p.avatar, "https://media/x.png")
-
-    async def test_gfg_404(self):
-        def h(*_):
-            raise UpstreamHTTPError(404)
-
-        with self.assertRaises(NotFoundError):
-            await GeeksForGeeksProvider(FakeHttp(h)).profile("gee")
-        with self.assertRaises(NotFoundError):
-            geeksforgeeks.parse_profile_html("<h1>Page Not Found</h1>", "x")
-
-    def test_gfg_potd_is_static_card(self):
-        self.assertEqual(GeeksForGeeksProvider.potd().difficulty, "Click to Solve")
-
-    async def test_hackerrank(self):
-        def h(method, url, params, body):
-            if url.endswith("/profile"):
-                return {"model": {"username": "hr_user", "event_count": 4, "avatar": "http://av", "name": "HR"}}
-            if url.endswith("/badges"):
-                return {"models": [{"solved": 10}, {"solved": 5}, {}]}
-            if url.endswith("submission_histories"):
-                return {"2026-10-01": 3, "2026-10-02": 0}
-            raise AssertionError(url)
-
-        prov = HackerRankProvider(FakeHttp(h))
-        p = await prov.profile("hr_user")
-        self.assertEqual((p.problems_solved, p.rating, p.rank, p.total_contests), (15, 15, "Problems Solved", 4))
-        self.assertEqual(await prov.activity("hr_user"), {"2026-10-01": 3})
-
-    async def test_hackerrank_unknown(self):
-        with self.assertRaises(NotFoundError):
-            await HackerRankProvider(FakeHttp(lambda *_: {"model": None})).profile("x")
-
-    async def test_topcoder_via_clist(self):
-        def h(method, url, params, body):
-            if url.endswith("/account/"):
-                return {"objects": [{"id": 7, "handle": "tc", "name": "T C", "rating": 1620, "n_contests": 9}]}
-            return {"objects": [
-                {"date": "2024-02-01T10:00:00", "event": "SRM 2", "place": 5, "rating_change": 30, "new_rating": 1620},
-                {"date": "2024-01-01T10:00:00", "event": "SRM 1", "place": 9, "rating_change": 1590, "new_rating": 1590},
-                {"date": "2024-03-01T10:00:00", "event": "Unrated", "place": 1, "rating_change": None, "new_rating": None}]}
-
-        http = FakeHttp(h)
-        prov = TopCoderProvider(http, ClistClient(http, "u", "k"))
-        p = await prov.profile("tc")
-        self.assertEqual((p.rating, p.rank, p.total_contests), (1620, "Yellow", 9))
-        self.assertEqual([r.event for r in await prov.contest_results("tc")], ["SRM 1", "SRM 2"])
-
-    async def test_topcoder_without_credentials(self):
-        http = FakeHttp(lambda *_: {})
-        with self.assertRaises(UpstreamError):
-            await TopCoderProvider(http, ClistClient(http, "", "")).profile("tc")
-
-    def test_topcoder_ranks(self):
-        self.assertEqual([topcoder.rank_title(r) for r in (0, 100, 900, 1200, 1500, 2200, 3000)],
-                         ["Unrated", "Grey", "Green", "Blue", "Yellow", "Red", "Target"])
 
 
 if __name__ == "__main__":

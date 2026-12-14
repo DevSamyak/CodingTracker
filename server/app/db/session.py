@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
+from typing import AsyncIterator, Optional
 
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -39,9 +40,20 @@ class Database:
             expire_on_commit=False,
             class_=AsyncSession,
         )
+        # SQLite :memory: shares one connection and file SQLite allows one writer at a time.
+        self._sqlite_lock: Optional[asyncio.Lock] = asyncio.Lock() if self.is_sqlite else None
 
     @asynccontextmanager
     async def session(self) -> AsyncIterator[AsyncSession]:
+        if self._sqlite_lock is not None:
+            async with self._sqlite_lock:
+                async with self.session_factory() as sess:
+                    try:
+                        yield sess
+                    except Exception:
+                        await sess.rollback()
+                        raise
+            return
         async with self.session_factory() as sess:
             try:
                 yield sess
