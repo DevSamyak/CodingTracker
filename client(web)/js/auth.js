@@ -81,19 +81,21 @@ async function restoreSession() {
   const version = ++authVersion
   render()
   try {
-    const result = await request('/api/v1/auth/me', null, { publicRequest: true })
-    if (version === authVersion) startSession(result)
-  } catch (error) {
-    if (version !== authVersion) return
-    try {
-      if (error.status !== 401) throw error
-      const info = await request('/api/v1/auth/config', null, { publicRequest: true })
-      if (version !== authVersion) return
-      clientId = info.clientId
-      if (!clientId) throw new Error('Unavailable')
-    } catch {
-      if (version === authVersion) clientId = ''
+    const info = await request('/api/v1/auth/config', null, { publicRequest: true })
+    if (version !== authVersion || !info.clientId) return
+    // Older API versions omit the hint. Only /me can validate a saved session.
+    if (info.hasSession !== false) {
+      try {
+        const result = await request('/api/v1/auth/me', null, { publicRequest: true })
+        if (version === authVersion) startSession(result)
+        return
+      } catch (error) {
+        if (error.status !== 401 || version !== authVersion) return
+      }
     }
+    clientId = info.clientId
+  } catch {
+    // The finally block shows the retry button while sign-in is unavailable.
   } finally {
     if (version === authVersion) {
       checkingSession = false
