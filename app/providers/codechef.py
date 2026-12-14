@@ -77,6 +77,23 @@ def parse_profile_html(html: str, handle: str) -> Dict[str, Any]:
     }
 
 
+def parse_daily_activity(html: str) -> Dict[str, int]:
+    """CodeChef publishes a calendar of submissions, including unsuccessful ones."""
+    match = re.search(r"userDailySubmissionsStats\s*=\s*(\[.*?\])\s*;", html, re.S)
+    if not match:
+        raise UpstreamError("CodeChef activity is unavailable")
+    days = {}
+    try:
+        for row in json.loads(match.group(1)):
+            key = datetime.strptime(row["date"], "%Y-%m-%d").date().isoformat()
+            count = int(row["value"])
+            if count > 0:
+                days[key] = count
+    except (ValueError, TypeError, KeyError) as exc:
+        raise UpstreamError("Invalid CodeChef activity calendar") from exc
+    return days
+
+
 def parse_contest_results(history: List[Dict[str, Any]]) -> List[ContestResult]:
     rows = []
     for h in history:
@@ -113,14 +130,20 @@ def parse_contests(data: Dict[str, Any]) -> List[Contest]:
 class CodeChefProvider(PlatformProvider):
     platform_id = "codechef"
 
-    async def _page(self, handle: str) -> Dict[str, Any]:
+    async def _html(self, handle: str) -> str:
         try:
             html = await self.http.get_text(f"{BASE}/users/{handle}", headers={"Accept": "text/html"})
         except UpstreamHTTPError as exc:
             if exc.status == 404:
                 raise NotFoundError("CodeChef user not found") from exc
             raise UpstreamError(f"CodeChef returned HTTP {exc.status}") from exc
-        return parse_profile_html(html, handle)
+        return html
+
+    async def _page(self, handle: str) -> Dict[str, Any]:
+        return parse_profile_html(await self._html(handle), handle)
+
+    async def activity(self, handle: str, tz_offset_minutes: int = 0, limit: int = 500) -> Dict[str, int]:
+        return parse_daily_activity(await self._html(handle))
 
     async def profile(self, handle: str) -> UnifiedProfile:
         d = await self._page(handle)

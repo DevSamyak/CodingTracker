@@ -157,7 +157,7 @@ class ProfileService:
         handle = validate_handle(handle)
         provider = self._provider(platform)
         res = await self._cache.get_or_fetch(
-            f"activity:{platform}:{handle}:{tz_offset_minutes}:{limit}",
+            f"activity:v2:{platform}:{handle}:{tz_offset_minutes}:{limit}",
             self._history_ttl,
             lambda: provider.activity(handle, tz_offset_minutes, limit),
         )

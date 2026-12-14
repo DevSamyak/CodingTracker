@@ -275,3 +275,19 @@ class AtCoderTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ActivityCalendarTests(unittest.IsolatedAsyncioTestCase):
+    async def test_codechef_padded_calendar_and_missing_data(self):
+        html = 'var userDailySubmissionsStats = [{"date":"2026-3-9","value":4},{"date":"2026-3-8","value":0}];'
+        provider = CodeChefProvider(FakeHttp(lambda *args: html))
+        self.assertEqual(await provider.activity("alice"), {"2026-03-09": 4})
+        with self.assertRaises(UpstreamError):
+            codechef.parse_daily_activity("<html></html>")
+
+    async def test_atcoder_accepted_only_with_local_dates(self):
+        timestamp = int(datetime.now(timezone.utc).timestamp()) - 3600
+        rows = [{"epoch_second": timestamp, "result": verdict} for verdict in ("AC", "WA", "AC")]
+        provider = AtCoderProvider(FakeHttp(lambda *args: rows))
+        local = datetime.fromtimestamp(timestamp, timezone(timedelta(minutes=330)))
+        self.assertEqual(await provider.activity("alice", 330), {local.date().isoformat(): 2})

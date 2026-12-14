@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from ..core.errors import NotFoundError, UpstreamError, UpstreamHTTPError
 from ..schemas.models import Contest, ContestResult, UnifiedProfile
-from .base import PlatformProvider, from_epoch, phase_for, with_deltas
+from .base import PlatformProvider, day_key, from_epoch, phase_for, utcnow, with_deltas
 
 SITE = "https://atcoder.jp"
 KENKOOOO = "https://kenkoooo.com/atcoder"
@@ -144,6 +144,40 @@ class AtCoderProvider(PlatformProvider):
 
     async def contest_results(self, handle: str) -> List[ContestResult]:
         return parse_contest_results(await self._history(handle))
+
+    async def activity(self, handle: str, tz_offset_minutes: int = 0, limit: int = 500) -> Dict[str, int]:
+        # Read recent pages first. A gap within the window bounds the current streak.
+        now = int(utcnow().timestamp())
+        days: Dict[str, int] = {}
+        end = now + 1
+        while end > 0:
+            start = max(0, end - 120 * 86400)
+            cursor = start
+            while cursor < end:
+                page = await self.http.get_json(
+                    f"{KENKOOOO}/atcoder-api/v3/user/submissions",
+                    params={"user": handle, "from_second": cursor},
+                )
+                if not isinstance(page, list):
+                    raise UpstreamError("AtCoder activity is unavailable")
+                for row in page:
+                    timestamp = int(row.get("epoch_second") or 0)
+                    if start <= timestamp < end and row.get("result") == "AC":
+                        key = day_key(timestamp, tz_offset_minutes)
+                        days[key] = days.get(key, 0) + 1
+                if len(page) < 500:
+                    break
+                latest = max(int(row["epoch_second"]) for row in page)
+                if latest < cursor:
+                    raise UpstreamError("AtCoder activity page did not advance")
+                cursor = latest + 1
+                await asyncio.sleep(1)
+            # Today may still be in progress. Only completed dates break a streak.
+            if any(day_key(end - i * 86400, tz_offset_minutes) not in days for i in range(1, 120)):
+                break
+            end = start
+            await asyncio.sleep(1)
+        return days
 
     async def upcoming_contests(self) -> List[Contest]:
         try:
