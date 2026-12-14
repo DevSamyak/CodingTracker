@@ -4,3 +4,6 @@
 *_for_ai_agents.md
 *_guide.md
 *.zip
+
+# Flutter is maintained on the client branch.
+/client/

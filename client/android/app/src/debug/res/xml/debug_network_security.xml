@@ -1,6 +1,0 @@
-<network-security-config>
-    <!-- The Android emulator reaches the development host at this address. -->
-    <domain-config cleartextTrafficPermitted="true">
-        <domain>10.0.2.2</domain>
-    </domain-config>
-</network-security-config>
