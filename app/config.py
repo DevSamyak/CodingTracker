@@ -11,6 +11,10 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_prefix="CPT_", extra="ignore")
 
     cors_origins: List[str] = ["*"]
+    google_client_id: str = Field(default="", validation_alias=AliasChoices("GOOGLE_CLIENT_ID", "CPT_GOOGLE_CLIENT_ID"))
+    jwt_secret: str = Field(default="", repr=False, validation_alias=AliasChoices("JWT_SECRET", "CPT_JWT_SECRET"))
+    web_dir: str = ""
+    web_origin: str = ""
     http_timeout_seconds: float = 20.0
 
     # Cache TTLs (seconds)

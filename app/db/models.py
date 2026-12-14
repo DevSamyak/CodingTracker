@@ -7,6 +7,7 @@ from typing import Optional
 
 from sqlalchemy import (
     DateTime,
+    ForeignKey,
     Index,
     Integer,
     String,
@@ -60,3 +61,22 @@ class AIReport(Base):
     report_json: Mapped[str] = mapped_column(Text)
     provider: Mapped[str] = mapped_column(String(32), default="deterministic")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class WebAccount(Base):
+    __tablename__ = "web_accounts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    google_sub: Mapped[str] = mapped_column(String(255), unique=True)
+    email: Mapped[str] = mapped_column(String(320))
+    name: Mapped[str] = mapped_column(String(255))
+    picture: Mapped[Optional[str]] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class WebSession(Base):
+    __tablename__ = "web_sessions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    account_id: Mapped[str] = mapped_column(ForeignKey("web_accounts.id"), index=True)
+    expires_at: Mapped[int] = mapped_column(Integer, index=True)

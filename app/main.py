@@ -5,7 +5,8 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from .api.v1 import internal
 from .api.v1.router import api_router
@@ -32,16 +33,18 @@ async def lifespan(app: FastAPI):
 
     db_url = normalize_database_url(s.database_url, s.local_sqlite_url)
     sqlite_url = normalize_database_url("", s.local_sqlite_url)
+    app.state.account_storage_available = True
     db: Database | None = None
     try:
         db = Database(db_url)
         await bootstrap_schema(db.engine)
-    except Exception as exc:
+    except Exception:
         if db is not None:
             await db.dispose()
         if db_url == sqlite_url:
             raise
-        log.warning("Database initialization failed (%s); falling back to local SQLite (%s): %r", db_url, sqlite_url, exc)
+        app.state.account_storage_available = False
+        log.warning("Database unavailable. falling back to local SQLite with web sign-in disabled.")
         db = Database(sqlite_url)
         try:
             await bootstrap_schema(db.engine)
@@ -124,3 +127,18 @@ async def health(request: Request) -> dict:
 
 app.include_router(api_router)
 app.include_router(internal.router)
+
+
+# Serving the static web client here keeps session cookies on the same origin.
+if get_settings().web_dir:
+    from pathlib import Path
+    web_root = Path(get_settings().web_dir).resolve()
+    if not (web_root / "assets/codly.svg").is_file() or not (web_root / "index.html").is_file():
+        raise RuntimeError("CPT_WEB_DIR must point to the Codly web client")
+    for folder in ("assets", "css", "js"):
+        app.mount(f"/{folder}", StaticFiles(directory=web_root / folder), name=folder)
+
+    @app.get("/", include_in_schema=False)
+    @app.get("/index.html", include_in_schema=False)
+    async def web_home():
+        return FileResponse(web_root / "index.html", headers={"Cache-Control": "no-cache"})
