@@ -527,6 +527,8 @@ td a {
   gap: 4px;
 }
 .plan label {
+  flex: 1 1 260px;
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   gap: 12px;

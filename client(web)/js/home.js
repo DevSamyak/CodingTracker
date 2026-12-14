@@ -9,20 +9,27 @@ function home() {
   const ids = state.data.order.filter((id) => state.profiles[id])
   const profile = state.profiles[state.selected] || state.profiles[ids[0]]
   const latest = state.data.reports[state.data.latest]
-  const daily = state.potd
   return `<section class="reveal"><div class="between wrap"><h2>Connected profiles</h2><button data-action="settings" class="small">${icon('add')} Connect handle / Reorder</button></div>
  ${state.busy && !ids.length ? skeleton(195) : ids.length ? `<div class="profiles" aria-label="Connected profile cards">${ids.map((id) => profileCard(state.profiles[id])).join('')}</div>` : `<div class="panel stack"><h3>Connect your first profile</h3><p>Add a public handle to start tracking your progress.</p><div class="actions"><button class="primary" data-action="settings">Connect handle</button></div></div>`}</section>
  <div class="double reveal">${goalCard()}
  <section class="panel spotlight"><div class="spot"><span class="pill">${icon('auto_awesome')} AI coach</span><h2>${esc(latest?.headline || 'Review your last contest')}</h2>
  <p>${esc(latest?.metrics?.contestName || 'See where you lost time and which problems to revisit.')}</p>
  <button class="primary small" data-action="latest">${latest ? 'View report' : 'Analyze contest'} ${icon('arrow_forward')}</button></div></section></div>
- ${profile ? activityHub(profile) : ''}
- ${daily ? `<section class="panel stack reveal"><div class="between wrap"><h3 class="row">${badge('leetcode')} Daily challenge</h3><small class="mono">${dateLabel(daily.date)}</small></div><div class="between wrap"><div class="row wrap"><h2>${esc(daily.title)}</h2><span class="pill ${{ Easy: 'good', Medium: 'warn', Hard: 'bad' }[daily.difficulty] || ''}">${esc(daily.difficulty)}</span></div>${link(daily.url, 'Solve on LeetCode')}</div></section>` : state.busy ? skeleton(110) : '<div class="panel between"><p>Daily challenge unavailable.</p><button data-action="sync">Retry</button></div>'}`
+ ${profile ? activityHub(profile) : ''}`
+}
+function dailyChallenge() {
+  const daily = state.potd
+  return daily
+    ? `<section class="panel stack"><div class="between wrap"><h3 class="row">${badge('leetcode')} Daily challenge</h3><small class="mono">${dateLabel(daily.date)}</small></div><div class="between wrap"><div class="row wrap"><h2>${esc(daily.title)}</h2><span class="pill ${{ Easy: 'good', Medium: 'warn', Hard: 'bad' }[daily.difficulty] || ''}">${esc(daily.difficulty)}</span></div>${link(daily.url, 'Solve on LeetCode')}</div></section>`
+    : state.busy
+      ? skeleton(110)
+      : '<div class="panel between"><p>Daily challenge unavailable.</p><button data-action="sync">Retry</button></div>'
 }
 function activityHub(profile) {
   const ids = state.data.order.filter((id) => state.profiles[id])
   return `<section class="stack" id="hub"><div class="between wrap"><h2>Activity Hub</h2>${tabs(ids, profile.platformId, 'select')}</div>
- <div class="hub">${metric('Problems solved', number(profile.problemsSolved), 'verified')}${metric('Contests attended', number(profile.totalContests), 'emoji_events')}${metric('Total submissions', submissionCount(profile), 'code')}${heatmap(state.activity[profile.platformId] || {})}</div></section>`
+ <div class="hub">${metric('Problems solved', number(profile.problemsSolved), 'verified')}${metric('Contests attended', number(profile.totalContests), 'emoji_events')}${metric('Total submissions', submissionCount(profile), 'code')}${heatmap(state.activity[profile.platformId] || {})}</div>
+ ${profile.platformId === 'leetcode' ? dailyChallenge() : ''}</section>`
 }
 function setupCarousel() {
   const list = document.querySelector('.profiles')

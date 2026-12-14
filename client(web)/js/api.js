@@ -119,7 +119,7 @@ async function syncAll(force = false) {
     const results = await Promise.allSettled([
       syncProfiles(force, seq),
       request('/api/v1/contests?platforms=' + platformIds.join(',') + '&force=' + force),
-      request('/api/v1/potd'),
+      state.data.handles.leetcode ? request('/api/v1/potd') : null,
     ])
     if (seq !== state.syncId) return
     const calendar = results[1].value
@@ -129,7 +129,7 @@ async function syncAll(force = false) {
       state.warnings.push(...(calendar.warnings || []).map((w) => w.message || w.platformId))
     }
     if (results[2].value) state.potd = results[2].value.leetcode
-    for (const result of results)
+    for (const result of results.slice(0, 2))
       if (result.status === 'rejected') state.warnings.push(result.reason.message)
     if (seq === state.syncId) {
       state.syncedAt = Date.now()

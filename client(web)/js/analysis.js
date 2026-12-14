@@ -34,7 +34,8 @@ function openLatest() {
     state.coach.handle = report.handle
     state.coach.key = report.requestedKey || report.contestId
     state.coach.manual = !!report.manual
-    state.review = { ...report, cached: true }
+    if (report.analysisVersion >= 3) state.review = { ...report, cached: true }
+    else state.reviewError = 'This report uses the old accuracy calculation. Analyze again to update it.'
   } else if (coachIds.includes(state.selected)) resetCoach(state.selected)
   navigate('Analysis')
 }
@@ -82,13 +83,16 @@ function analysis() {
   const c = state.coach
   return `<section class="panel stack reveal">
  <div class="between wrap">${tabs(coachIds, c.platform, 'coachPlatform')}<button class="small" data-action="custom">${c.manual ? 'Past contests' : 'Custom ID'}</button></div>
+ ${c.platform === 'leetcode' ? '<p class="notice">Deeper AI analysis is unavailable for LeetCode. Only rank and rating history can be verified.</p>' : ''}
  <div class="split"><label>Handle<input id="coach-handle" maxlength="64" value="${esc(c.handle)}" placeholder="Your public handle"></label><div id="picker">${picker()}</div></div>
- <div class="between wrap"><small>Cached reviews are unlimited.</small><button class="primary" data-action="analyze" ${state.reviewLoading ? 'disabled' : ''}>${icon('auto_awesome')} Analyze contest</button></div></section>
+ <div class="between wrap"><small>${c.platform === 'leetcode' ? 'History only' : 'Cached reviews are unlimited.'}</small><button class="primary" data-action="analyze" ${state.reviewLoading ? 'disabled' : ''}>${icon('auto_awesome')} ${c.platform === 'leetcode' ? 'View result' : 'Analyze contest'}</button></div></section>
  <div class="stack" id="output">${reviewOutput()}</div>`
 }
 const reviewSteps = ['Fetching submissions…', 'Computing contest metrics…', 'Generating mentor plan…']
 const reviewProgress = [18, 56, 88]
 function reviewOutput() {
+  if (state.reviewLoading && state.coach.platform === 'leetcode')
+    return '<div class="panel" role="status">Checking LeetCode contest history…</div>'
   if (state.reviewLoading)
     return `<div class="panel stack" role="status"><h3 id="step">${reviewSteps[state.reviewStep]}</h3><div class="progress"><i id="loading" style="--progress:${reviewProgress[state.reviewStep]}%"></i></div></div>${skeleton(200)}`
   const error = state.reviewError
@@ -147,8 +151,14 @@ async function runReview(force = false) {
   const contestId = resolveKey()
   const round = state.history.find((r) => historyKey(r) === contestId)
   const cacheKey = reportKey()
-  const saved = state.data.reports[cacheKey]
+  const previous = state.data.reports[cacheKey]
+  const saved = previous?.analysisVersion >= 3 ? previous : null
   clearReview()
+  if (platform === 'leetcode' && round) {
+    state.review = { platformId: platform, handle, contestId, round, historyOnly: true }
+    refreshOutput()
+    return
+  }
   if (!force && saved) {
     state.review = { ...saved, cached: true }
     refreshOutput()
@@ -184,7 +194,7 @@ async function runReview(force = false) {
       round,
       contestId: report.contestId || contestId,
     }
-    if (force) delete state.data.plans[cacheKey]
+    if (force || !saved) delete state.data.plans[cacheKey]
     state.data.reports[cacheKey] = state.review
     state.data.latest = cacheKey
     saveState()
@@ -234,7 +244,19 @@ function breakdown(rows) {
 }
 function planView(items) {
   const done = state.data.plans[reportKey()] || []
-  return `<section class="panel stack" id="plan"><div class="between"><h2>7-day practice plan</h2><small>${done.length} / ${items.length}</small></div>${progress(done.length, items.length)}<div class="plan list">${items.map((step, i) => `<label><input type="checkbox" data-day="${i}" ${done.includes(i) ? 'checked' : ''}><span>${/^day/i.test(step) ? '' : 'Day ' + (i + 1) + ' · '}${esc(step)}</span></label>`).join('')}</div></section>`
+  const r = state.review
+  const problems = [
+    ...(r.metrics?.problemBreakdown || []),
+    ...(r.recommendedProblems || []),
+    ...(r.stretchProblems || []),
+  ]
+  const days = items.map((step, i) => {
+    const words = new Set(step.split(/[^a-zA-Z0-9_]+/))
+    const problem = problems.find((p) => words.has(p.problemId))
+    const practice = problem ? link(problem.url, problem.problemId) : ''
+    return `<div class="between wrap"><label><input type="checkbox" data-day="${i}" ${done.includes(i) ? 'checked' : ''}><span>${esc(step)}</span></label>${practice}</div>`
+  })
+  return `<section class="panel stack" id="plan"><div class="between"><h2>7-day practice plan</h2><small>${done.length} / ${items.length}</small></div>${progress(done.length, items.length)}<div class="plan list">${days.join('')}</div></section>`
 }
 document.addEventListener('change', (e) => {
   if (!e.target.matches('[data-day]')) return
@@ -247,13 +269,15 @@ document.addEventListener('change', (e) => {
 })
 function reportView(r) {
   const m = r.metrics || {}
-  const round = m.contestResult || r.round || {}
-  const limited = r.historyOnly || (r.platformId === 'leetcode' && !m.contestResult)
+  const round = r.contestResult || m.contestResult || r.round || {}
+  const limited = r.historyOnly || r.platformId === 'leetcode'
   const tasks = limited ? [] : m.problemBreakdown || r.problemBreakdown || []
   const solved = round.solvedCount ?? (limited ? null : m.solvedCount)
   const total = round.totalProblems ?? m.totalProblems
   const stats = [
-    ['Solved', solved == null ? '—' : number(solved) + (total ? ' / ' + number(total) : '')],
+    ...(limited && solved == null
+      ? [['Rating', number(round.newRating)]]
+      : [['Solved', solved == null ? '—' : number(solved) + (total ? ' / ' + number(total) : '')]]),
     ['Rank', round.place ? '#' + number(round.place) : number(m.rank)],
     ['Rating change', round.ratingChange ?? m.performanceTrend?.deltaRating ?? m.ratingDelta ?? '—'],
   ]
@@ -270,7 +294,8 @@ function reportView(r) {
     )
   const strengths =
     r.strengths || m.topicSummary?.filter((t) => t.mastery === 'strong').map((t) => t.tag) || []
-  const focus = r.weaknesses || m.weakestTags || []
+  const missed = [...new Set(tasks.filter((p) => !p.solved).flatMap((p) => p.tags || []))]
+  const focus = missed.length ? missed : r.weaknesses || m.weakestTags || []
   const tags = (values) =>
     values
       .slice(0, 3)
@@ -279,25 +304,38 @@ function reportView(r) {
           `<span class="pill">${esc(typeof t === 'string' ? t : t.tag || t.topic || t.name)}</span>`,
       )
       .join('')
-  const status = r.cached
-    ? 'Cached report'
-    : r.historyOnly
-      ? 'History'
+  const status = limited
+    ? 'Contest history'
+    : r.cached
+      ? 'Cached report'
       : r.provider === 'deterministic'
         ? 'Fresh report'
         : 'Fresh AI analysis'
-  const summary = `<section class="panel stack reveal"><div class="between wrap"><span class="pill">${icon(r.cached ? 'offline_pin' : 'insights')}${status}</span><small>${esc(r.handle)} · ${esc(round.event || m.contestName || r.contestId)}</small>${r.cached ? '<button class="small" data-action="regenerate">Regenerate</button>' : ''}</div><h2>${esc(limited ? round.event || r.contestId : r.headline)}</h2><p>${esc(limited ? 'Only confirmed contest history is shown for this round.' : r.rankCostAnalysis)}</p><div class="report-stats">${stats.map(([name, v]) => metric(name, v)).join('')}</div>
+  const attempts = m.solvedCount + m.wrongSubmissions
+  const accuracyNote =
+    !limited && attempts > 0
+      ? `<small>Accuracy · ${number(m.solvedCount)} accepted out of ${number(attempts)} judged submissions. Includes failed tries on unsolved tasks. Stops at the first acceptance per task.</small>`
+      : ''
+  const summary = `<section class="panel stack reveal"><div class="between wrap"><span class="pill">${icon(r.cached ? 'offline_pin' : 'insights')}${status}</span><small>${esc(r.handle)} · ${esc(round.event || m.contestName || r.contestId)}</small>${r.cached && !limited ? '<button class="small" data-action="regenerate">Regenerate</button>' : ''}</div><h2>${esc(limited ? round.event || r.contestId : r.headline)}</h2><p>${esc(limited ? 'Only confirmed contest history is shown for this round.' : r.rankCostAnalysis)}</p><div class="report-stats">${stats.map(([name, v]) => metric(name, v)).join('')}</div>${accuracyNote}
  ${limited || m.signals?.lowDataMode ? '' : `<div class="actions">${strengths.length ? '<b class="good">Strengths</b>' + tags(strengths) : ''}${focus.length ? '<b class="warn">Focus</b>' + tags(focus) : ''}</div>`}</section>`
   if (limited) return summary
+  const stretch = r.stretchProblems || []
+  const missedTopics = tasks.some((p) => !p.solved && p.tags?.length)
+  const harder = stretch.length
+    ? `<section class="panel stack"><h2>Above your rating</h2><p>Practice topics you missed at 100–200 points above your rating of ${number(m.userRating)}.</p><div class="list">${stretch.map(drill).join('')}</div></section>`
+    : missedTopics && m.userRating > 0
+      ? '<section class="panel"><h2>Above your rating</h2><p>No verified matches for the missed topics at +100 to +200 in this report.</p></section>'
+      : ''
   return (
     summary +
     (tasks.length ? breakdown(tasks) : '') +
     (r.immediateUpsolve
       ? `<section class="panel"><h2 class="good">Next upsolve</h2>${drill(r.immediateUpsolve)}</section>`
       : '') +
-    (r.sevenDayMicroPlan?.length ? planView(r.sevenDayMicroPlan) : '') +
     (r.recommendedProblems?.length
       ? `<section class="panel"><h2>Recommended practice</h2><div class="list">${r.recommendedProblems.map(drill).join('')}</div></section>`
-      : '')
+      : '') +
+    harder +
+    (r.sevenDayMicroPlan?.length === 7 ? planView(r.sevenDayMicroPlan) : '')
   )
 }
