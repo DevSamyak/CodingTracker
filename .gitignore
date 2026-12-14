@@ -47,10 +47,3 @@ tmp/
 .Trashes
 .vscode/
 .idea/
-
-# 7. Local agent instructions, guides, and archives
-[Aa][Gg][Ee][Nn][Tt].md
-[Aa][Gg][Ee][Nn][Tt][Ss].md
-*_for_ai_agents.md
-*_guide.md
-*.zip

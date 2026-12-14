@@ -52,7 +52,6 @@ def with_deltas(rows: List[dict]) -> List[ContestResult]:
         change = new - prev if (new is not None and prev is not None) else None
         out.append(ContestResult(event=row.get("event") or "Contest", contest_id=row.get("contest_id"),
                                  date=row.get("date"), place=row.get("place") or 0,
-                                 solved_count=row.get("solved_count"), total_problems=row.get("total_problems"),
                                  rating_change=change, new_rating=new))
         if new is not None:
             prev = new

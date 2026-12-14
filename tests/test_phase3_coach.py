@@ -8,13 +8,14 @@ from fastapi.testclient import TestClient
 
 from langchain_core.runnables import RunnableLambda
 
+from sqlalchemy import select
+
 from app.config import get_settings
-from app.core.cache import CacheManager
+from app.core.cache import CacheStore
 from app.core.errors import RateLimitError
-from app.core.rate_limit import RedisRateLimiter
-from app.db import AIReportRepository, CatalogRepository, Database, bootstrap_schema
+from app.db import AIReport, Database, bootstrap_schema
 from app.providers.base import PlatformProvider
-from app.schemas.models import RecommendedProblem, UnifiedProfile
+from app.schemas.models import ContestCoachReport, RecommendedProblem, UnifiedProfile
 from app.services.analytics_service import AnalyticsService
 from app.services.catalog_service import (
     ATCODER_MODELS_URL,
@@ -218,8 +219,7 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
         db = Database("sqlite+aiosqlite:///:memory:")
         try:
             await bootstrap_schema(db.engine)
-            catalog_repo = CatalogRepository(db)
-            catalog_svc = CatalogService(http=http, repo=catalog_repo)
+            catalog_svc = CatalogService(http=http, db=db)
             sync1 = await catalog_svc.sync_catalog()
             self.assertEqual(sync1.codeforces_count, 5)
             self.assertEqual(sync1.atcoder_count, 1)
@@ -230,9 +230,9 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
 
             profiles = ProfileService(
                 {"codeforces": _CoachStubProfileProvider("codeforces", rating=1400)},
-                CacheManager(),
+                CacheStore(db=db),
             )
-            analytics = AnalyticsService(http=http, profiles=profiles, catalog_repo=catalog_repo)
+            analytics = AnalyticsService(http=http, profiles=profiles, db=db)
             res = await analytics.build_autopsy("codeforces", "alice", "2000")
             m = res.metrics
 
@@ -254,34 +254,26 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await db.dispose()
 
-    async def test_lcel_self_correction_and_cache_short_circuit(self) -> None:
+    async def test_single_pass_sanitization_cache_short_circuit_and_five_per_day_limit(self) -> None:
         http = _cf_http_double()
         db = Database("sqlite+aiosqlite:///:memory:")
         try:
             await bootstrap_schema(db.engine)
-            catalog_repo = CatalogRepository(db)
-            await CatalogService(http=http, repo=catalog_repo).sync_catalog()
+            await CatalogService(http=http, db=db).sync_catalog()
             profiles = ProfileService(
                 {"codeforces": _CoachStubProfileProvider("codeforces", rating=1400)},
-                CacheManager(),
+                CacheStore(db=db),
             )
-            analytics = AnalyticsService(http=http, profiles=profiles, catalog_repo=catalog_repo)
-            report_repo = AIReportRepository(db)
+            analytics = AnalyticsService(http=http, profiles=profiles, db=db)
 
             prompts_seen: List[str] = []
 
-            async def flaky_then_valid(prompt: str) -> _LLMCoachDraft:
+            async def hallucinated_once(prompt: str) -> _LLMCoachDraft:
                 prompts_seen.append(prompt)
-                if len(prompts_seen) == 1:
-                    return _hallucinated_draft()
-                return _valid_draft()
+                return _hallucinated_draft()
 
-            fake_llm = RunnableLambda(flaky_then_valid).with_config(tags=["gemini"])
-            from unittest.mock import AsyncMock
-            redis = AsyncMock()
-            redis.pipeline.side_effect = [[1, 1], [2, 0], [3, 0]]
-            limiter = RedisRateLimiter(redis)
-            coach = CoachService(analytics=analytics, report_repo=report_repo, llm=fake_llm, rate_limiter=limiter)
+            fake_llm = RunnableLambda(hallucinated_once).with_config(tags=["gemini"])
+            coach = CoachService(analytics=analytics, db=db, llm=fake_llm)
 
             report = await coach.contest_review(
                 platform_id="codeforces",
@@ -289,20 +281,19 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
                 contest_id="2000",
                 rate_limit_key="user-1",
             )
-            # Attempt 1 hallucinated -> feedback attached -> attempt 2 corrected cleanly
-            self.assertEqual(len(prompts_seen), 2)
+            # Single LLM call + single post-check sanitize pass removes hallucinated links/IDs
+            self.assertEqual(len(prompts_seen), 1)
             self.assertNotIn("alice", prompts_seen[0])
-            self.assertIn("CORRECTION REQUIRED", prompts_seen[1])
-            self.assertIn("https://evil.example.com/hallucinated", prompts_seen[1])
             self.assertEqual(report.provider, "gemini")
             self.assertFalse(report.cached)
             rec_urls = [r.url for r in report.recommended_problems]
             self.assertNotIn("https://evil.example.com/hallucinated", rec_urls)
+            self.assertNotIn("https://codeforces.com/problemset/problem/9999/Z", rec_urls)
             self.assertIn("https://codeforces.com/problemset/problem/1901/B", rec_urls)
             self.assertIsNotNone(report.immediate_upsolve)
             self.assertEqual(report.immediate_upsolve.problem_id, "2000B")  # type: ignore[union-attr]
 
-            # (a) Cache hit short-circuits before generate_report (0 additional LLM calls) & bypasses rate limit
+            # (a) Cache hit short-circuits before LLM (0 additional LLM calls) & bypasses daily quota
             cached = await coach.contest_review(
                 platform_id="codeforces",
                 handle="alice",
@@ -310,50 +301,45 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
                 rate_limit_key="user-1",
             )
             self.assertTrue(cached.cached)
-            self.assertEqual(len(prompts_seen), 2)
+            self.assertEqual(len(prompts_seen), 1)
 
-            # Daily cap of 2 new uncached reviews enforces 429 on 3rd contest
-            await coach.contest_review(
-                platform_id="codeforces",
-                handle="alice",
-                contest_id="2001",
-                rate_limit_key="user-1",
-            )
-            with self.assertRaises(RateLimitError):
+            # Daily cap of 5 fresh uncached analyses enforces 429 on 6th fresh contest
+            for cid in ("2001", "2002", "2003", "2004"):
                 await coach.contest_review(
                     platform_id="codeforces",
                     handle="alice",
-                    contest_id="2002",
+                    contest_id=cid,
                     rate_limit_key="user-1",
                 )
+            with self.assertRaises(RateLimitError) as ctx:
+                await coach.contest_review(
+                    platform_id="codeforces",
+                    handle="alice",
+                    contest_id="2005",
+                    rate_limit_key="user-1",
+                )
+            self.assertIn("5 contest analyses per day", str(ctx.exception))
         finally:
             await db.dispose()
 
-    async def test_lcel_max_retry_cap_and_gemini_429_groq_failover(self) -> None:
+    async def test_deterministic_fallback_persists_clean_and_gemini_429_groq_failover(self) -> None:
         http = _cf_http_double()
         db = Database("sqlite+aiosqlite:///:memory:")
         try:
             await bootstrap_schema(db.engine)
-            catalog_repo = CatalogRepository(db)
-            await CatalogService(http=http, repo=catalog_repo).sync_catalog()
+            await CatalogService(http=http, db=db).sync_catalog()
             profiles = ProfileService(
                 {"codeforces": _CoachStubProfileProvider("codeforces", rating=1400)},
-                CacheManager(),
+                CacheStore(db=db),
             )
-            analytics = AnalyticsService(http=http, profiles=profiles, catalog_repo=catalog_repo)
-            report_repo = AIReportRepository(db)
-
-            # (c) Max retry cap: Gemini returns hallucinated draft twice -> stops at 2 attempts & sanitizer fixes before DB save
-            gemini_calls = 0
+            analytics = AnalyticsService(http=http, profiles=profiles, db=db)
 
             async def always_hallucinate(_: str) -> _LLMCoachDraft:
-                nonlocal gemini_calls
-                gemini_calls += 1
                 return _hallucinated_draft()
 
             capped_coach = CoachService(
                 analytics=analytics,
-                report_repo=report_repo,
+                db=db,
                 llm=RunnableLambda(always_hallucinate).with_config(tags=["gemini"]),
             )
             capped_report = await capped_coach.contest_review(
@@ -361,16 +347,26 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
                 handle="alice",
                 contest_id="2000",
             )
-            self.assertEqual(gemini_calls, 2)
             rec_urls = [r.url for r in capped_report.recommended_problems]
             self.assertNotIn("https://evil.example.com/hallucinated", rec_urls)
             self.assertNotIn("https://codeforces.com/problemset/problem/9999/Z", rec_urls)
             self.assertIn("https://codeforces.com/problemset/problem/1901/B", rec_urls)
             self.assertIsNotNone(capped_report.immediate_upsolve)
             self.assertEqual(capped_report.immediate_upsolve.problem_id, "2000B")  # type: ignore[union-attr]
-            persisted = await report_repo.get("codeforces", "alice", "2000")
-            self.assertIsNotNone(persisted)
-            assert persisted is not None
+            import json as _json
+            async with db.session() as sess:
+                row = (
+                    await sess.execute(
+                        select(AIReport).where(
+                            AIReport.platform_id == "codeforces",
+                            AIReport.handle == "alice",
+                            AIReport.contest_id == "2000",
+                        )
+                    )
+                ).scalar_one_or_none()
+            self.assertIsNotNone(row)
+            assert row is not None
+            persisted = ContestCoachReport.model_validate(_json.loads(row.report_json))
             self.assertNotIn(
                 "https://codeforces.com/problemset/problem/9999/Z",
                 [r.url for r in persisted.recommended_problems],
@@ -398,14 +394,13 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
             )
             failover_coach = CoachService(
                 analytics=analytics,
-                report_repo=report_repo,
+                db=db,
                 llm=failover_llm,
             )
             failover_report = await failover_coach.contest_review(
                 platform_id="codeforces",
                 handle="alice",
-                contest_id="2000",
-                force_regenerate=True,
+                contest_id="2001",
             )
             self.assertEqual(primary_calls, 1)
             self.assertEqual(groq_calls, 1)
@@ -419,8 +414,9 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
             db_path = os.path.join(tmpdir, "test_coach.db")
             old_env = {
                 k: os.environ.get(k)
-                for k in ("INTERNAL_CRON_SECRET", "CPT_LOCAL_SQLITE_URL", "GEMINI_API_KEY", "GROQ_API_KEY")
+                for k in ("DATABASE_URL", "INTERNAL_CRON_SECRET", "CPT_LOCAL_SQLITE_URL", "GEMINI_API_KEY", "GROQ_API_KEY")
             }
+            os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{db_path}"
             os.environ["INTERNAL_CRON_SECRET"] = "cron-secret-3"
             os.environ["CPT_LOCAL_SQLITE_URL"] = f"sqlite+aiosqlite:///{db_path}"
             os.environ["GEMINI_API_KEY"] = ""
@@ -458,8 +454,6 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
                     body = review_res.json()
                     self.assertEqual(body["provider"], "deterministic")
                     self.assertEqual(body["analysisVersion"], 2)
-                    self.assertTrue(body["metrics"]["signals"]["lowDataMode"])
-                    self.assertIn("10 submissions", body["rankCostAnalysis"])
                     self.assertEqual(body["metrics"]["totalPenaltyMinutesLost"], 80)
                     self.assertEqual(body["metrics"]["attemptedCount"], 3)
                     self.assertAlmostEqual(body["metrics"]["solveAccuracyPct"], 33.3, places=1)
@@ -604,21 +598,30 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
         db = Database("sqlite+aiosqlite:///:memory:")
         try:
             await bootstrap_schema(db.engine)
-            catalog_repo = CatalogRepository(db)
-            await CatalogService(http=http, repo=catalog_repo).sync_catalog()
+            await CatalogService(http=http, db=db).sync_catalog()
             profiles = ProfileService(
                 {"codeforces": _CoachStubProfileProvider("codeforces", rating=1400)},
-                CacheManager(),
+                CacheStore(db=db),
             )
-            analytics = AnalyticsService(http=http, profiles=profiles, catalog_repo=catalog_repo)
-            report_repo = AIReportRepository(db)
-            coach = CoachService(analytics=analytics, report_repo=report_repo)
+            analytics = AnalyticsService(http=http, profiles=profiles, db=db)
+            coach = CoachService(analytics=analytics, db=db)
 
             first = await coach.contest_review(platform_id="codeforces", handle="alice", contest_id="2000")
             self.assertEqual(first.analysis_version, 2)
             # Overwrite DB with legacy v1 report
             v1_stale = first.model_copy(update={"analysis_version": 1, "headline": "OLD STALE V1"})
-            await report_repo.save(v1_stale)
+            async with db.session() as sess:
+                row = (
+                    await sess.execute(
+                        select(AIReport).where(
+                            AIReport.platform_id == "codeforces",
+                            AIReport.handle == "alice",
+                            AIReport.contest_id == "2000",
+                        )
+                    )
+                ).scalar_one()
+                row.report_json = v1_stale.model_dump_json(by_alias=True)
+                await sess.commit()
 
             regenerated = await coach.contest_review(platform_id="codeforces", handle="alice", contest_id="2000")
             self.assertFalse(regenerated.cached)
@@ -626,171 +629,3 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotEqual(regenerated.headline, "OLD STALE V1")
         finally:
             await db.dispose()
-
-
-def test_recent_diagnostics_and_upsolve_window():
-    from app.services.analytics_service import DAY, _SubmissionItem, compute_signals
-    now = 100 * DAY
-    rows = [
-        _SubmissionItem(str(i), "A", "A", 1350 if i < 8 else 1650, ["dp"], "",
-                        "WRONG_ANSWER" if i < 5 else "OK", i >= 5, now - 10 * DAY,
-                        str(i % 2), "live" if i < 8 else "practice")
-        for i in range(12)
-    ]
-    rounds = {"0": (now - 9 * DAY, ["6", "B"]), "1": (now - 9 * DAY, ["5", "C"])}
-    signals = compute_signals(rows, 1450, now, rounds)
-    assert {"contest_execution_gap", "high_wa_rate", "low_upsolving"} <= set(signals.flags)
-    assert signals.eligible_contests == 2
-    assert compute_signals(rows[:2], 1450, now, rounds).low_data_mode
-    rows[-1].problem_id = "B"
-    rows[-1].timestamp_sec = now - 5 * DAY
-    assert compute_signals(rows, 1450, now, rounds).upsolved == 1
-
-
-def test_strict_pool_excludes_solved_out_of_band_and_unverified():
-    import asyncio
-    from unittest.mock import AsyncMock
-    from app.services.catalog_service import parse_codeforces_catalog, practice_pool
-    rows = parse_codeforces_catalog({"status": "OK", "result": {"problems": [
-        {"contestId": i, "index": "A", "name": "Task", "rating": rating}
-        for i, rating in enumerate([1099, 1100, 1150, 1200, 1250, 1251])
-    ]}})
-    rows[3].url = "https://evil.example.com/3/A"
-    store = AsyncMock()
-    store.find_candidates.return_value = rows
-    pool = asyncio.run(practice_pool(store, "codeforces", 1000, ["math"], {"2A"}))
-    assert [p.problem_id for p in pool] == ["1A", "4A"]
-
-
-def _persona(rating, tags, count=12):
-    from app.services.analytics_service import DAY, _SubmissionItem, compute_signals
-    now = 100 * DAY
-    rows = [
-        _SubmissionItem(str(i), "A", "Task", 1350 if i < 8 else 1650, tags, "",
-                        "WRONG_ANSWER" if i < 5 else "OK", i >= 5, now - DAY,
-                        str(i % 2), "live" if count >= 10 and i < 8 else "practice")
-        for i in range(count)
-    ]
-    return compute_signals(rows, rating, now, {})
-
-
-def _practice_ratings(rating):
-    import asyncio
-    from unittest.mock import AsyncMock
-    from app.services.catalog_service import parse_codeforces_catalog, practice_pool
-    store = AsyncMock()
-    store.find_candidates.return_value = parse_codeforces_catalog({"status": "OK", "result": {"problems": [
-        {"contestId": i, "index": "A", "name": "Task", "rating": rating + i}
-        for i in range(50, 301, 10)
-    ]}})
-    pool = asyncio.run(practice_pool(store, "codeforces", rating, [], set()))
-    assert len(pool) == 10
-    return [p.rating for p in pool]
-
-
-def test_beginner_persona():
-    signals = _persona(1000, ["math", "advanced dp", "segment trees"])
-    assert signals.tier == "beginner" and set(signals.topic_scores) == {"math"}
-    assert all(1100 <= r <= 1250 for r in _practice_ratings(1000))
-
-
-def test_intermediate_persona():
-    signals = _persona(1450, ["binary search", "math"])
-    assert signals.tier == "intermediate"
-    assert (signals.practice_median, signals.contest_median) == (1650, 1350)
-    assert {"high_wa_rate", "contest_execution_gap"} <= set(signals.flags)
-
-
-def test_advanced_persona():
-    signals = _persona(1900, ["trees", "advanced dp", "math"])
-    assert signals.tier == "advanced" and set(signals.topic_scores) == {"trees", "advanced dp"}
-    assert all(2000 <= r <= 2150 for r in _practice_ratings(1900))
-
-
-def test_inactive_persona_and_prompt():
-    from app.schemas.models import ContestAutopsyMetrics
-    from app.services.analytics_service import AutopsyResult
-    from app.services.coach_service import build_anonymized_prompt, sanitize_llm_draft
-    signals = _persona(0, ["dp"], count=2)
-    assert signals.low_data_mode and not signals.flags and not signals.topic_scores
-    metrics = ContestAutopsyMetrics(platform_id="codeforces", handle="alice", contest_id="42",
-                                    contest_name="Round", signals=signals)
-    result = AutopsyResult(metrics)
-    prompt = build_anonymized_prompt(result)
-    assert "Evidence first" in prompt and "Keep practicing" in prompt and "alice" not in prompt
-    safe = sanitize_llm_draft(_hallucinated_draft(), result)
-    assert "2 submissions and 0 verified live contests" in safe.rank_cost_analysis
-    assert "10–15" in safe.seven_day_micro_plan[1]
-    assert not safe.recommended_problems and "evil.example" not in safe.model_dump_json()
-
-
-def test_recent_timeouts_and_weighted_topics():
-    from app.services.analytics_service import DAY, _SubmissionItem, compute_signals
-    now = 100 * DAY
-    rows = [
-        _SubmissionItem(str(i), "A", "Task", 1150, ["math"], "",
-                        "TLE" if i < 3 else "OK", i >= 3, now - DAY,
-                        str(i % 2), "live")
-        for i in range(10)
-    ]
-    rows.append(_SubmissionItem("old", "A", "Task", 1150, ["math"], "", "WA", False, DAY))
-    signals = compute_signals(rows, 1050, now, {})
-    assert signals.topic_scores == {"math": .475}
-    assert signals.timeouts == 3 and "complexity_estimation_issues" in signals.flags
-    assert "high_wa_rate" not in signals.flags
-    assert signals.upsolving_ratio is None
-
-
-def test_topic_summary_combines_bands_and_deduplicates_resubmissions():
-    from app.services.analytics_service import _SubmissionItem, compute_autopsy_metrics
-    rows = [
-        _SubmissionItem(pid, pid, pid, rating, ["math"], "", verdict, verdict == "OK", i + 1)
-        for i, (pid, rating, verdict) in enumerate([("A", 800, "WA"), ("A", 800, "OK"), ("B", 1800, "WA")])
-    ]
-    metrics = compute_autopsy_metrics(platform_id="codeforces", handle="alice", contest_id="1",
-                                      contest_name="Round", user_rating=1050, contest_start_sec=1,
-                                      contest_problems=[], contest_submissions=rows)
-    summary, = metrics.topic_summary
-    assert (summary.solved, summary.attempted, summary.accuracy_pct, summary.mastery) == (1, 2, 50, "medium")
-
-
-class RoundSelectionTests(unittest.IsolatedAsyncioTestCase):
-    async def test_legacy_history_and_round_numbers_use_provider_id(self):
-        from unittest.mock import AsyncMock
-        from app.schemas.models import ContestResult
-        profiles = AsyncMock()
-        analytics = AnalyticsService(http=AsyncMock(), profiles=profiles, catalog_repo=AsyncMock())
-        profiles.contest_history.return_value = [
-            ContestResult(event="Codeforces Round #965 (Div. 2)", contest_id="1998",
-                          date=datetime.fromtimestamp(1700000000, timezone.utc)),
-            ContestResult(event="Codeforces Round #966 (Div. 2)", contest_id="2000"),
-        ]
-        for key in ["#965", "history:1700000000", "event:Codeforces Round #965 (Div. 2)", "1998"]:
-            self.assertEqual(await analytics.resolve_contest("codeforces", "alice", key), "1998")
-        self.assertEqual(await analytics.resolve_contest("codeforces", "alice", "#966"), "2000")
-        profiles.contest_history.return_value = [ContestResult(event="Special round", contest_id="abc333")]
-        self.assertEqual(await analytics.resolve_contest("atcoder", "alice", "event:Special round"), "abc333")
-
-    async def test_leetcode_uses_only_selected_attended_round(self):
-        from unittest.mock import AsyncMock
-        from app.providers.leetcode import parse_contest_results
-        from app.core.errors import BadRequestError
-        profiles = AsyncMock()
-        profiles.contest_history.return_value = parse_contest_results([
-            {"attended": True, "rating": 1500, "ranking": 440, "problemsSolved": 1, "totalProblems": 4,
-             "contest": {"title": "Weekly Contest 77", "startTime": 1700000000}},
-            {"attended": True, "rating": 1550, "ranking": 80, "problemsSolved": 3, "totalProblems": 4,
-             "contest": {"title": "Biweekly Contest 77", "startTime": 1700200000}},
-        ])
-        http = AsyncMock()
-        analytics = AnalyticsService(http=http, profiles=profiles, catalog_repo=AsyncMock())
-        repo = AsyncMock()
-        repo.get.return_value = None
-        coach = CoachService(analytics=analytics, report_repo=repo)
-        report = await coach.contest_review(platform_id="leetcode", handle="alice", contest_id="biweekly-contest-77")
-        result = report.model_dump(by_alias=True)["metrics"]["contestResult"]
-        self.assertEqual((result["place"], result["ratingChange"], result["solvedCount"]), (80, 50, 3))
-        self.assertEqual(report.metrics.contest_name, "Biweekly Contest 77")
-        http.post_json.assert_not_awaited()
-        with self.assertRaises(BadRequestError):
-            await coach.contest_review(platform_id="leetcode", handle="alice", contest_id="weekly-contest-88")

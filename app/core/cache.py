@@ -1,84 +1,120 @@
+"""Single DB-backed TTL cache with stale fallback on upstream failure."""
+
+from __future__ import annotations
+
 import json
 import logging
-from typing import Any, Optional, Protocol
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Awaitable, Callable, Generic, Optional, Tuple, TypeVar
 
-import httpx
+from sqlalchemy import delete, select
+
+from ..db.models import CacheEntry
+from ..db.session import Database
+from .errors import BadRequestError, NotFoundError
 
 log = logging.getLogger(__name__)
+T = TypeVar("T")
 
 
-class RedisRestBackend(Protocol):
-    async def get(self, key: str) -> Optional[str]: ...
-    async def set(self, key: str, value: str, ex_seconds: int) -> None: ...
-    async def delete(self, key: str) -> None: ...
-    async def aclose(self) -> None: ...
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
 
 
-class UpstashRedisClient:
-    """Async REST client for Upstash Redis (zero blocking calls)."""
+def _ensure_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
-    def __init__(self, url: str, token: str, timeout: float = 5.0):
-        self._base_url = url.rstrip("/")
-        self._client = httpx.AsyncClient(timeout=timeout, headers={"Authorization": f"Bearer {token}"})
 
-    async def _command(self, *args: Any) -> Any:
-        response = await self._client.post(self._base_url, json=args)
-        response.raise_for_status()
-        return response.json().get("result")
+@dataclass
+class CacheResult(Generic[T]):
+    value: T
+    stale: bool
+    cached_at: datetime
 
-    async def get(self, key: str) -> Optional[str]:
-        return await self._command("GET", key)
 
-    async def set(self, key: str, value: str, ex_seconds: int) -> None:
-        await self._command("SET", key, value, "EX", ex_seconds)
+class CacheStore:
+    """Stores cached JSON in Postgres/SQLite `cache_entries`."""
 
-    async def delete(self, key: str) -> None:
-        await self._command("DEL", key)
+    def __init__(
+        self,
+        db: Database,
+        *,
+        now_fn: Callable[[], datetime] = _utcnow,
+    ):
+        self._db = db
+        self._now = now_fn
 
-    async def pipeline(self, commands: list[list[Any]]) -> list[Any]:
+    async def _read(self, key: str) -> Optional[Tuple[str, datetime]]:
         try:
-            resp = await self._client.post(f"{self._base_url}/pipeline", json=commands)
-            if resp.status_code >= 400:
-                return []
-            data = resp.json()
-            if isinstance(data, list):
-                return [item.get("result") if isinstance(item, dict) else item for item in data]
+            async with self._db.session() as sess:
+                row = (await sess.execute(select(CacheEntry).where(CacheEntry.cache_key == key))).scalar_one_or_none()
+            if row is None:
+                return None
+            return row.payload_json, _ensure_utc(row.last_fetched_at)
         except Exception as exc:
-            log.warning("Upstash Redis pipeline failed: %r", exc)
-        return []
+            log.warning("Cache read failed for %s: %r", key, exc)
+            return None
 
-    async def aclose(self) -> None:
-        await self._client.aclose()
+    async def _write(self, key: str, payload_json: str, fetched_at: datetime) -> None:
+        try:
+            async with self._db.session() as sess:
+                row = (await sess.execute(select(CacheEntry).where(CacheEntry.cache_key == key))).scalar_one_or_none()
+                if row is None:
+                    sess.add(CacheEntry(cache_key=key, payload_json=payload_json, last_fetched_at=fetched_at))
+                else:
+                    row.payload_json = payload_json
+                    row.last_fetched_at = fetched_at
+                await sess.commit()
+        except Exception as exc:
+            log.warning("Cache write failed for %s: %r", key, exc)
 
+    async def clear(self) -> None:
+        async with self._db.session() as sess:
+            await sess.execute(delete(CacheEntry))
+            await sess.commit()
 
-class CacheManager:
-    def __init__(self, redis: RedisRestBackend | None = None):
-        self.redis = redis
+    async def get_or_fetch(
+        self,
+        key: str,
+        ttl_seconds: float,
+        factory: Callable[[], Awaitable[T]],
+        *,
+        serialize: Optional[Callable[[T], Any]] = None,
+        deserialize: Optional[Callable[[Any], T]] = None,
+        force: bool = False,
+    ) -> CacheResult[T]:
+        now = _ensure_utc(self._now())
+        cached = await self._read(key)
+        decoded_old: Optional[T] = None
 
-    async def get(self, key: str) -> Any:
-        if self.redis:
+        if cached is not None:
+            raw_json, fetched_at = cached
             try:
-                raw = await self.redis.get("v2:" + key)
-                if raw is not None:
-                    return json.loads(raw)
-            except (httpx.HTTPError, OSError, ValueError):
-                log.warning("Redis read failed")
-        return None
+                parsed = json.loads(raw_json)
+                decoded_old = deserialize(parsed) if deserialize else parsed
+            except Exception as exc:
+                log.warning("Corrupt cache entry ignored for %s: %r", key, exc)
+                decoded_old = None
 
-    async def set(self, key: str, value: Any, ttl_seconds: float) -> None:
-        if self.redis and ttl_seconds > 0:
-            try:
-                await self.redis.set("v2:" + key, json.dumps(value), max(1, int(ttl_seconds)))
-            except (httpx.HTTPError, OSError, ValueError):
-                log.warning("Redis write failed")
+            if decoded_old is not None and not force:
+                age = (now - fetched_at).total_seconds()
+                if age < ttl_seconds:
+                    return CacheResult(value=decoded_old, stale=False, cached_at=fetched_at)
 
-    async def delete(self, key: str) -> None:
-        if self.redis:
-            try:
-                await self.redis.delete("v2:" + key)
-            except (httpx.HTTPError, OSError, ValueError):
-                log.warning("Redis delete failed")
+        try:
+            fresh = await factory()
+        except Exception:
+            if decoded_old is not None:
+                # Propagate explicit 400/404 user/input errors, but serve old data on upstream failures.
+                import sys
 
-    async def aclose(self) -> None:
-        if self.redis:
-            await self.redis.aclose()
+                exc = sys.exc_info()[1]
+                if not isinstance(exc, (BadRequestError, NotFoundError)):
+                    log.warning("Upstream failed for %s; serving stale cached copy: %r", key, exc)
+                    return CacheResult(value=decoded_old, stale=True, cached_at=cached[1])  # type: ignore[index]
+            raise
+
+        encoded = serialize(fresh) if serialize else fresh
+        await self._write(key, json.dumps(encoded), now)
+        return CacheResult(value=fresh, stale=False, cached_at=now)

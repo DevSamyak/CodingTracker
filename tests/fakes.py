@@ -25,25 +25,3 @@ class FakeHttp:
     async def post_json(self, url, *, json, headers=None):
         self.calls.append(("POST", url))
         return self.handler("POST", url, None, json)
-
-
-class FakeRedisBackend:
-    def __init__(self):
-        self.store: dict[str, str] = {}
-        self.gets = 0
-        self.sets = 0
-
-    async def get(self, key: str) -> str | None:
-        self.gets += 1
-        return self.store.get(key)
-
-    async def set(self, key: str, value: str, ex_seconds: int) -> None:
-        self.ttl = ex_seconds
-        self.sets += 1
-        self.store[key] = value
-
-    async def delete(self, key: str) -> None:
-        self.store.pop(key, None)
-
-    async def aclose(self) -> None:
-        pass

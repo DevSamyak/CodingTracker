@@ -1,9 +1,9 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from app.core.cache import CacheManager
-from tests.fakes import FakeRedisBackend
+from app.core.cache import CacheStore
 from app.core.errors import BadRequestError, NotFoundError, UpstreamError
+from app.db import Database, bootstrap_schema
 from app.providers.base import PlatformProvider
 from app.schemas.models import BatchItem, Contest, UnifiedProfile
 from app.services.contest_service import ContestService
@@ -40,9 +40,16 @@ class StubOther(StubProvider):
 
 
 class ProfileServiceTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.db = Database("sqlite+aiosqlite:///:memory:")
+        await bootstrap_schema(self.db.engine)
+
+    async def asyncTearDown(self):
+        await self.db.dispose()
+
     async def test_profile_cached_and_validated(self):
         prov = StubProvider()
-        svc = ProfileService({"codeforces": prov}, CacheManager(FakeRedisBackend()))
+        svc = ProfileService({"codeforces": prov}, CacheStore(self.db))
         a = await svc.profile("codeforces", "tourist")
         self.assertEqual(a, await svc.profile("codeforces", "tourist"))
         self.assertEqual(prov.profile_calls, 1)
@@ -50,7 +57,7 @@ class ProfileServiceTests(unittest.IsolatedAsyncioTestCase):
             await svc.profile("codeforces", "../etc/passwd")
 
     async def test_batch_reports_per_item_errors(self):
-        svc = ProfileService({"codeforces": StubProvider()}, CacheManager(FakeRedisBackend()))
+        svc = ProfileService({"codeforces": StubProvider()}, CacheStore(self.db))
         out = await svc.batch([BatchItem(platform_id="codeforces", handle="ok"),
                                BatchItem(platform_id="codeforces", handle="ghost"),
                                BatchItem(platform_id="codeforces", handle="bad/handle"),
@@ -62,12 +69,19 @@ class ProfileServiceTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ContestServiceTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.db = Database("sqlite+aiosqlite:///:memory:")
+        await bootstrap_schema(self.db.engine)
+
+    async def asyncTearDown(self):
+        await self.db.dispose()
+
     async def test_merges_sorts_filters_and_reports_failures(self):
         cf = StubProvider([contest("codeforces", "2", "Later", 30), contest("codeforces", "1", "Soon", 2),
                            contest("codeforces", "3", "Live", -1), contest("codeforces", "4", "Over", -5),
                            contest("codeforces", "5", "Rating Forecast", 3)])
         ac = StubOther(fail=UpstreamError("AtCoder down"))
-        res = await ContestService({"codeforces": cf, "atcoder": ac}, CacheManager(FakeRedisBackend())).upcoming(
+        res = await ContestService({"codeforces": cf, "atcoder": ac}, CacheStore(self.db)).upcoming(
             ["codeforces", "atcoder"])
         self.assertEqual([c.name for c in res.contests], ["Live", "Soon", "Later"])
         self.assertEqual([c.phase for c in res.contests], ["running", "upcoming", "upcoming"])

@@ -11,16 +11,12 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_prefix="CPT_", extra="ignore")
 
     cors_origins: List[str] = ["*"]
-    http_timeout_seconds: float = 10.0
+    http_timeout_seconds: float = 20.0
 
-    # Redis TTLs and profile snapshot lifetime
+    # Cache TTLs (seconds)
     profile_ttl_seconds: int = 1800
-    profile_soft_ttl_seconds: int = 1800
-    profile_hard_ttl_seconds: int = 86400
     history_ttl_seconds: int = 600
     contests_ttl_seconds: int = 900
-    contests_soft_ttl_seconds: int = 900
-    contests_near_soft_ttl_seconds: int = 300
     potd_ttl_seconds: int = 3600
 
     # Cloud services (optional with graceful local fallbacks)
@@ -30,19 +26,6 @@ class Settings(BaseSettings):
     )
     local_sqlite_url: str = "sqlite+aiosqlite:///./cptracker_local.db"
 
-    upstash_redis_rest_url: str = Field(
-        default="",
-        validation_alias=AliasChoices("UPSTASH_REDIS_REST_URL", "CPT_UPSTASH_REDIS_REST_URL"),
-    )
-    upstash_redis_rest_token: str = Field(
-        default="",
-        validation_alias=AliasChoices("UPSTASH_REDIS_REST_TOKEN", "CPT_UPSTASH_REDIS_REST_TOKEN"),
-    )
-
-    firebase_credentials_json: str = Field(
-        default="",
-        validation_alias=AliasChoices("FIREBASE_CREDENTIALS_JSON", "CPT_FIREBASE_CREDENTIALS_JSON"),
-    )
     internal_cron_secret: str = Field(
         default="",
         validation_alias=AliasChoices("INTERNAL_CRON_SECRET", "CPT_INTERNAL_CRON_SECRET"),
