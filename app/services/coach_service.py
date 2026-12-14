@@ -180,23 +180,11 @@ def build_anonymized_prompt(autopsy: AutopsyResult) -> str:
         "   - headline: one crisp, human takeaway line citing the key contest swing.\n"
         "   - rank_cost_analysis: 2 concrete sentences covering solve accuracy / pacing (First AC to Last AC) "
         "and the exact bottleneck or previous-round shift.\n"
-        "   - immediate_upsolve: the #1 next problem to solve (from failed/missed contest tasks).\n"
-        "   - seven_day_micro_plan: 7 items formatted as 'Day X: <Short Action Title> — <One crisp, specific sentence>':\n"
-        "     * Days 1-2: Immediate Upsolve & Penalty Fix targeting exact failed/missed problem(s) and diagnosing the WAs.\n"
-        "     * Days 3-5: Time-boxed weak-topic sprints referencing verified_candidates topics & exact rating window with WA <= 1 goal.\n"
-        "     * Day 6: Full virtual contest matching contest_duration_minutes (or 90m if null) with a concrete First-AC & WA ceiling target.\n"
-        "     * Day 7: 30-min fast review of virtual contest mistakes + re-solving 1 tricky pattern from memory.\n"
-        "   - recommended_problems: 3-5 verified problems preserving their concrete selection reason.\n\n"
+        "   - Accuracy counts the first AC per problem divided by those ACs plus all judged failures before AC. "
+        "Never use solved problems divided by attempted problems. Do not infer rank loss or penalty minutes. "
+        "Leave the practice fields empty. The server builds them from the verified catalog.\n"
         f"DATA:\n{json.dumps(payload)}"
     )
-
-
-def _allowed_candidates(autopsy: AutopsyResult) -> List[ProblemCandidate]:
-    allowed = list(autopsy.candidates)
-    target = autopsy.metrics.next_unsolved_upsolve_target
-    if target is not None and all(c.url != target.url for c in allowed):
-        allowed.insert(0, target)
-    return allowed
 
 
 def _format_tag_name(tag: str) -> str:
@@ -226,15 +214,15 @@ def _deterministic_headline(m: ContestAutopsyMetrics) -> str:
         label = worst.index or worst.problem_id
         tries = worst.wrong_submissions
         word = "attempt" if tries == 1 else "attempts"
-        return f"{tries} wrong {word} on Problem {label} cost you {worst.penalty_minutes_lost} minutes"
+        return f"{tries} wrong {word} on Problem {label} — reproduce the first failing case"
     if m.solved_count == 0:
         next_id = m.next_unsolved_upsolve_target.problem_id if m.next_unsolved_upsolve_target else "A"
-        return f"0/{m.total_problems or 1} solved — clean up Problem {next_id} first to reset accuracy"
+        return f"Start with {next_id} from this round" if m.next_unsolved_upsolve_target else "Review your contest solutions"
     if m.total_penalty_minutes_lost == 0:
         return f"Clean round: {m.solved_count}/{m.total_problems} solved with zero wrong attempts"
     return (
         f"Solved {m.solved_count} of {max(m.solved_count, m.total_problems)} — "
-        f"cutting {m.total_penalty_minutes_lost}m across {m.wrong_submissions or 1} wrong tries swings rank"
+        f"review the {m.wrong_submissions} failed submissions"
     )
 
 
@@ -243,7 +231,7 @@ def _deterministic_rank_cost(m: ContestAutopsyMetrics) -> str:
     parts: List[str] = []
     if m.attempted_count > 0 and m.solve_accuracy_pct is not None:
         clock = f", first AC at {m.time_to_first_ac_minutes:.1f}m" if m.time_to_first_ac_minutes is not None else ""
-        parts.append(f"You converted {m.solved_count} of {m.attempted_count} attempted ({m.solve_accuracy_pct:.0f}%{clock}).")
+        parts.append(f"You solved {m.solved_count} problems in {m.solved_count + m.wrong_submissions} judged attempts ({m.solve_accuracy_pct:g}% accuracy{clock}).")
     elif m.time_to_first_ac_minutes is not None:
         parts.append(f"Your first AC landed at {m.time_to_first_ac_minutes:.1f} minutes.")
 
@@ -251,11 +239,9 @@ def _deterministic_rank_cost(m: ContestAutopsyMetrics) -> str:
         label = worst.index or worst.problem_id
         tries = worst.wrong_submissions
         word = "attempt" if tries == 1 else "attempts"
-        parts.append(f"{tries} wrong {word} on Problem {label} added {worst.penalty_minutes_lost}m penalty.")
-    elif m.total_penalty_minutes_lost > 0:
-        parts.append(f"{m.wrong_submissions or 1} wrong submissions added {m.total_penalty_minutes_lost}m of penalty.")
-    else:
-        parts.append("Zero wrong-attempt penalty protected your tiebreakers.")
+        parts.append(f"Problem {label} took {tries} failed {word}. Reproduce the first failure before rewriting.")
+    elif m.solved_count:
+        parts.append("Every accepted solution passed on its first judged try.")
 
     if m.performance_trend is not None and m.performance_trend.summary:
         parts.append(m.performance_trend.summary)
@@ -264,157 +250,75 @@ def _deterministic_rank_cost(m: ContestAutopsyMetrics) -> str:
     return " ".join(parts)
 
 
-def _build_deterministic_plan(m: ContestAutopsyMetrics, candidates: Optional[List[ProblemCandidate]] = None) -> List[str]:
-    failed = [p for p in m.problem_breakdown if not p.solved and p.wrong_submissions > 0]
-    unsolved = [p for p in m.problem_breakdown if not p.solved]
-    upsolve_one = failed[0] if failed else (unsolved[0] if unsolved else None)
-    upsolve_two = (
-        failed[1]
-        if len(failed) > 1
-        else next((p for p in unsolved if upsolve_one is None or p.problem_id != upsolve_one.problem_id), None)
-    )
-    p1_label = (
-        f"Problem {upsolve_one.index or upsolve_one.problem_id} ({upsolve_one.problem_id})"
-        if upsolve_one is not None
-        else (f"Problem {m.next_unsolved_upsolve_target.problem_id}" if m.next_unsolved_upsolve_target else "your first missed task")
-    )
-    wa_note = f" ({upsolve_one.wrong_submissions} WAs in contest)" if upsolve_one and upsolve_one.wrong_submissions > 0 else ""
-    p2_label = f"Problem {upsolve_two.index or upsolve_two.problem_id} ({upsolve_two.problem_id})" if upsolve_two else p1_label
-
-    gap_tags = [t for p in failed + unsolved for t in p.tags] or list(m.weakest_tags)
-    gap_tags = list(dict.fromkeys(gap_tags))
-    weak1 = _format_tag_name(gap_tags[0]) if gap_tags else "Implementation"
-    weak2 = _format_tag_name(gap_tags[1]) if len(gap_tags) > 1 else weak1
-
-    base = m.user_rating if m.user_rating > 0 else 1200
-    lo, hi = max(800, base - 100), base + 200
-    target_pid = m.next_unsolved_upsolve_target.problem_id if m.next_unsolved_upsolve_target else None
-    cand_refs = [c.problem_id for c in (candidates or []) if c.problem_id != target_pid]
-    sprint_a = cand_refs[0] if cand_refs else f"{lo}–{hi} {weak1} set"
-    sprint_b = cand_refs[1] if len(cand_refs) > 1 else f"{lo}–{hi} {weak2} set"
-    sim_minutes = m.contest_duration_minutes or 90
-    first_ac_goal = 12 if (m.time_to_first_ac_minutes is not None and m.time_to_first_ac_minutes > 15) else 10
-    solved_goal = min(max(2, m.solved_count + 1), max(2, m.total_problems or 4))
-
-    return [
-        f"Day 1: Upsolve {p1_label} — Diagnose the bug behind{wa_note or ' the block'} and code an AC from scratch without the editorial.",
-        f"Day 2: Clean Re-Implement {p2_label} — Solve {p2_label} in a 40-min block and write 3 adversarial boundary tests before submitting.",
-        f"Day 3: 45-Min {weak1} Sprint — Solve {sprint_a} in {lo}–{hi} with a hard rule of at most 1 wrong submission.",
-        f"Day 4: Timed {weak2} Block — Run 50-min focused reps on {sprint_b} ({lo}–{hi}), dry-running overflow and bounds before submit.",
-        f"Day 5: Penalty-Free Pairs — Solve two {lo}–{hi} {weak1} tasks in 50 minutes aiming for zero WA on both.",
-        f"Day 6: {sim_minutes}-Min Virtual Contest — Full simulation of a rated round: target First AC under {first_ac_goal}m and {solved_goal}+ solves with <= 1 WA.",
-        f"Day 7: 30-Min Mistake Audit — Re-solve one virtual-contest miss from memory and log the exact template fix for {weak1}.",
+def _build_deterministic_plan(m: ContestAutopsyMetrics, drills: List[RecommendedProblem]) -> List[str]:
+    target = m.next_unsolved_upsolve_target or _top_wrong_problem(m)
+    if target is None and m.problem_breakdown:
+        target = m.problem_breakdown[-1]
+    if target is None:
+        return []
+    task = f"{target.problem_id} ({target.name})"
+    focus = next((p for p in m.problem_breakdown if p.problem_id == target.problem_id), None)
+    failure = next((v for v in (focus.verdicts if focus else []) if v not in ("AC", "OK")), "")
+    diagnose = {
+        "TIME_LIMIT_EXCEEDED": "Estimate the operation count at maximum input and remove the slowest loop.",
+        "TLE": "Compare the worst-case operation count with the time limit.",
+        "WRONG_ANSWER": "Find the smallest counterexample by comparing with a brute-force solution.",
+        "WA": "Find the smallest counterexample by comparing with a brute-force solution.",
+        "RUNTIME_ERROR": "Trace array bounds and empty inputs with a debugger.",
+    }.get(failure, "Write the key invariant and test it on three boundary cases.")
+    action = "Upsolve" if m.next_unsolved_upsolve_target else "Rebuild"
+    steps = [
+        f"{action} {task} in 40 minutes. If stuck, read one hint, then close it and finish independently.",
+        f"Test {target.problem_id} for 25 minutes. {diagnose}",
     ]
+    fallback = [
+        f"Run a 30-minute sprint on {target.problem_id} from a blank file. Compare with yesterday’s solution.",
+        f"Spend 25 minutes proving why {target.problem_id} works. Identify one input that breaks a simpler approach.",
+        f"Retest {target.problem_id} in 20 minutes. Check minimum, maximum and repeated inputs before submitting.",
+    ]
+    for i, minutes in enumerate((30, 40, 50)):
+        if i >= len(drills):
+            steps.append(fallback[i])
+            continue
+        drill = drills[i]
+        steps.append(f"{minutes}-minute sprint on {drill.problem_id} ({drill.name}). "
+                     "Write the expected complexity first and aim for a first-try acceptance.")
+    goal = min(m.total_problems, m.solved_count + 1)
+    steps.extend([
+        f"Run a {m.contest_duration_minutes or 90}-minute virtual contest. Aim for {goal} "
+        f"{'solve' if goal == 1 else 'solves'} with at most one failed submission.",
+        "Spend 30 minutes re-solving the hardest task from the simulation. Save one regression test and one decision to repeat.",
+    ])
+    return [f"Day {day}: {step}" for day, step in enumerate(steps, 1)]
 
 
 def build_deterministic_draft(autopsy: AutopsyResult) -> _LLMCoachDraft:
     m = autopsy.metrics
-    immediate = None
-    if m.next_unsolved_upsolve_target is not None:
-        t = m.next_unsolved_upsolve_target
-        immediate = RecommendedProblem(
-            problem_id=t.problem_id,
-            name=t.name,
-            rating=t.rating,
-            tags=list(t.tags),
-            url=t.url,
-            reason=autopsy.candidate_reasons.get(t.url) or "Finish the one that got away — first unsolved problem in contest order.",
-        )
-    recs = [
-        RecommendedProblem(
-            problem_id=c.problem_id,
-            name=c.name,
-            rating=c.rating,
-            tags=list(c.tags),
-            url=c.url,
-            reason=(
-                autopsy.candidate_reasons.get(c.url)
-                or f"Verified problem in [{max(800, (m.user_rating or 1200) - 100)}, {(m.user_rating or 1200) + 200}] targeting {', '.join(c.tags[:2]) or 'contest recovery'}."
-            ),
-        )
-        for c in autopsy.candidates[:5]
-    ]
+
+    def practice(c: ProblemCandidate) -> RecommendedProblem:
+        return RecommendedProblem(problem_id=c.problem_id, name=c.name, rating=c.rating,
+                                  tags=c.tags, url=c.url, reason=autopsy.candidate_reasons.get(c.url, ""))
+
+    target = m.next_unsolved_upsolve_target
+    drills = [practice(c) for c in autopsy.candidates if not target or c.problem_id != target.problem_id]
+    drills.sort(key=lambda c: c.rating or 0)
     return _LLMCoachDraft(
         headline=_deterministic_headline(m),
         rank_cost_analysis=_deterministic_rank_cost(m),
-        immediate_upsolve=immediate,
-        seven_day_micro_plan=_build_deterministic_plan(m, autopsy.candidates),
-        recommended_problems=recs,
+        immediate_upsolve=practice(target) if target else None,
+        seven_day_micro_plan=_build_deterministic_plan(m, drills),
+        recommended_problems=drills,
     )
 
 
 def sanitize_llm_draft(draft: _LLMCoachDraft, autopsy: AutopsyResult) -> _LLMCoachDraft:
-    """Drop unverified URLs/problem_ids in one pass and fill from verified candidates."""
-    m = autopsy.metrics
-    by_url = {c.url: c for c in _allowed_candidates(autopsy)}
-
-    def _verify(item: Optional[RecommendedProblem]) -> Optional[RecommendedProblem]:
-        if item is None:
-            return None
-        cand = by_url.get(item.url.strip())
-        if cand is None or (item.problem_id and item.problem_id != cand.problem_id):
-            return None
-        return RecommendedProblem(
-            problem_id=cand.problem_id,
-            name=cand.name,
-            rating=cand.rating,
-            tags=list(cand.tags),
-            url=cand.url,
-            reason=(
-                item.reason.strip()
-                or autopsy.candidate_reasons.get(cand.url)
-                or f"Targets {', '.join(cand.tags[:2]) or 'upsolve accuracy'}"
-            ),
-        )
-
-    immediate = _verify(draft.immediate_upsolve)
-    if immediate is None and m.next_unsolved_upsolve_target is not None:
-        t = m.next_unsolved_upsolve_target
-        immediate = RecommendedProblem(
-            problem_id=t.problem_id,
-            name=t.name,
-            rating=t.rating,
-            tags=list(t.tags),
-            url=t.url,
-            reason=autopsy.candidate_reasons.get(t.url) or "Finish the one that got away — first unsolved contest problem.",
-        )
-
-    recs: List[RecommendedProblem] = []
-    seen: set[str] = set()
-    for raw in draft.recommended_problems:
-        clean = _verify(raw)
-        if clean is not None and clean.url not in seen:
-            recs.append(clean)
-            seen.add(clean.url)
-
-    target_count = min(5, max(3, len(autopsy.candidates)))
-    for cand in autopsy.candidates:
-        if len(recs) >= target_count:
-            break
-        if cand.url not in seen:
-            recs.append(
-                RecommendedProblem(
-                    problem_id=cand.problem_id,
-                    name=cand.name,
-                    rating=cand.rating,
-                    tags=list(cand.tags),
-                    url=cand.url,
-                    reason=(
-                        autopsy.candidate_reasons.get(cand.url)
-                        or f"Verified {cand.rating or ''} practice targeting {', '.join(cand.tags[:2]) or 'contest gaps'}.".strip()
-                    ),
-                )
-            )
-            seen.add(cand.url)
-
-    plan = [step.strip() for step in draft.seven_day_micro_plan if step.strip()][:7]
-    return _LLMCoachDraft(
-        headline=draft.headline.strip() or _deterministic_headline(m),
-        rank_cost_analysis=draft.rank_cost_analysis.strip() or _deterministic_rank_cost(m),
-        immediate_upsolve=immediate,
-        seven_day_micro_plan=plan or _build_deterministic_plan(m, autopsy.candidates),
-        recommended_problems=recs[:5],
-    )
+    """Use AI for narrative only. Practice links, ordering and all seven days are server-owned."""
+    clean = build_deterministic_draft(autopsy)
+    if draft.headline.strip():
+        clean.headline = draft.headline.strip()
+    if draft.rank_cost_analysis.strip():
+        clean.rank_cost_analysis = draft.rank_cost_analysis.strip()
+    return clean
 
 
 def _coerce_draft(raw: Any) -> _LLMCoachDraft:
@@ -540,9 +444,19 @@ class CoachService:
         clean_handle = handle.strip()
         clean_cid = contest_id.strip()
 
+        if platform_id == "leetcode":
+            result = await self._analytics.leetcode_result(clean_handle, clean_cid)
+            return ContestCoachReport(
+                platform_id=platform_id, handle=clean_handle, contest_id=clean_cid, analysis_version=3,
+                headline=result.event, contest_result=result,
+                rank_cost_analysis="Deeper AI analysis is unavailable for LeetCode. Only contest history is verified.",
+                metrics=ContestAutopsyMetrics(platform_id=platform_id, handle=clean_handle,
+                                              contest_id=clean_cid, contest_name=result.event),
+            )
+
         if not force_regenerate:
             cached = await _load_cached_report(self._db, platform_id, clean_handle, clean_cid)
-            if cached is not None and getattr(cached, "analysis_version", 1) >= 2:
+            if cached is not None and getattr(cached, "analysis_version", 1) >= 3:
                 return cached
 
         self._check_and_increment_quota(rate_limit_key, platform_id, clean_handle)
@@ -551,16 +465,22 @@ class CoachService:
         draft, provider = await _generate_draft(self._llm, autopsy)
         clean_draft = sanitize_llm_draft(draft, autopsy)
 
+        m = autopsy.metrics
+        missed = {tag.lower() for p in m.problem_breakdown if not p.solved for tag in p.tags if not tag.startswith("*")}
+        stretch = [c for c in clean_draft.recommended_problems
+                   if m.user_rating and c.rating and 100 <= c.rating - m.user_rating <= 200
+                   and any(tag.lower() in missed for tag in c.tags)]
         report = ContestCoachReport(
             platform_id=platform_id,
             handle=clean_handle,
             contest_id=clean_cid,
-            analysis_version=2,
+            analysis_version=3,
             headline=clean_draft.headline,
             rank_cost_analysis=clean_draft.rank_cost_analysis,
             immediate_upsolve=clean_draft.immediate_upsolve,
             seven_day_micro_plan=clean_draft.seven_day_micro_plan,
-            recommended_problems=clean_draft.recommended_problems,
+            recommended_problems=[c for c in clean_draft.recommended_problems if c not in stretch],
+            stretch_problems=stretch,
             metrics=autopsy.metrics,
             provider=provider,
             cached=False,

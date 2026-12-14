@@ -241,6 +241,8 @@ class ContestCoachReport(CamelModel):
     handle: str
     contest_id: str
     analysis_version: int = 1
+    contest_result: Optional[ContestResult] = None
+    stretch_problems: List[RecommendedProblem] = Field(default_factory=list)
     headline: str
     rank_cost_analysis: str
     immediate_upsolve: Optional[RecommendedProblem] = None

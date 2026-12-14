@@ -15,8 +15,8 @@ from app.core.cache import CacheStore
 from app.core.errors import RateLimitError
 from app.db import AIReport, Database, bootstrap_schema
 from app.providers.base import PlatformProvider
-from app.schemas.models import ContestCoachReport, RecommendedProblem, UnifiedProfile
-from app.services.analytics_service import AnalyticsService
+from app.schemas.models import ContestCoachReport, ContestResult, ProblemCandidate, RecommendedProblem, UnifiedProfile
+from app.services.analytics_service import AnalyticsService, select_practice, compute_autopsy_metrics, _SubmissionItem
 from app.services.catalog_service import (
     ATCODER_MODELS_URL,
     ATCODER_PROBLEMS_URL,
@@ -214,6 +214,77 @@ def _cf_http_double() -> FakeHttp:
 
 
 class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
+    async def test_leetcode_history_only_without_coaching_quota(self):
+        from unittest.mock import AsyncMock
+        profiles = AsyncMock()
+        profiles.contest_history.return_value = [ContestResult(event="Weekly Contest 405", place=42)]
+        analytics = AnalyticsService(http=_cf_http_double(), profiles=profiles, db=None)
+        report = await CoachService(analytics=analytics, db=None).contest_review(
+            platform_id="leetcode", handle="alice", contest_id="weekly-contest-405"
+        )
+        self.assertEqual(report.contest_result.place, 42)
+        self.assertIsNone(report.metrics.solve_accuracy_pct)
+        self.assertFalse(report.seven_day_micro_plan)
+        self.assertFalse(report.recommended_problems)
+
+    def test_accuracy_counts_only_judged_attempts_through_first_acceptance(self):
+        def metrics(verdicts):
+            submissions = [_SubmissionItem("1A", "A", "One", 900, ["dp"], "https://example.org/a",
+                                          verdict, verdict == "OK", i) for i, verdict in enumerate(verdicts)]
+            return compute_autopsy_metrics(platform_id="codeforces", handle="alice", contest_id="1",
+                contest_name="Round", user_rating=1350, contest_start_sec=0,
+                contest_problems=[], contest_submissions=submissions)
+
+        self.assertIsNone(metrics(["CE", "TESTING"]).solve_accuracy_pct)
+        self.assertEqual(metrics(["WA"]).solve_accuracy_pct, 0)
+        from app.services.analytics_service import AutopsyResult
+        from app.services.coach_service import build_deterministic_draft
+        perfect = metrics(["OK"])
+        self.assertEqual(perfect.solve_accuracy_pct, 100)
+        draft = build_deterministic_draft(AutopsyResult(metrics=perfect))
+        self.assertIsNone(draft.immediate_upsolve)
+        self.assertEqual(len(draft.seven_day_micro_plan), 7)
+        self.assertNotIn("missed", draft.seven_day_micro_plan[0])
+        self.assertFalse(draft.recommended_problems)
+        result = metrics(["CE", "WA", "TLE", "OK", "WA", "OK"])
+        self.assertEqual(result.solve_accuracy_pct, 33.3)
+        self.assertEqual(result.topic_accuracy_matrix[0].accuracy_pct, 33.3)
+        self.assertEqual(result.problem_breakdown[0].attempts, 3)
+
+        def problem(pid, rating, topic):
+            return ProblemCandidate(platform_id="codeforces", problem_id=pid, name=pid,
+                rating=rating, tags=[topic], url=f"https://codeforces.com/problemset/problem/{pid}/A")
+        pool = [problem("1", 1450, "dp"), problem("2", 1550, "dp"), problem("3", 1551, "dp"),
+                problem("4", 1500, "math"), problem("5", 1450, "dp"), problem("6", None, "dp")]
+        self.assertEqual([p.problem_id for p in select_practice(pool, result, ["dp"], {"5"})], ["1", "2"])
+        result.user_rating = 0
+        self.assertFalse(select_practice(pool, result, ["dp"], set()))
+
+    async def test_later_practice_ac_and_empty_catalog(self):
+        http = _cf_http_double()
+        original = http.handler
+
+        def handler(method, url, params, body):
+            data = original(method, url, params, body)
+            if "user.status" in url:
+                for sub in data["result"]:
+                    sub["author"] = {"participantType": "CONTESTANT"}
+                data["result"].append(dict(data["result"][3], verdict="OK", creationTimeSeconds=1100000,
+                                           author={"participantType": "PRACTICE"}))
+            return data
+
+        http.handler = handler
+        db = Database("sqlite+aiosqlite:///:memory:")
+        try:
+            await bootstrap_schema(db.engine)
+            profiles = ProfileService({"codeforces": _CoachStubProfileProvider("codeforces")}, CacheStore(db=db))
+            res = await AnalyticsService(http=http, profiles=profiles, db=db).build_autopsy("codeforces", "alice", "2000")
+            self.assertEqual(res.metrics.solved_count, 1)
+            self.assertEqual(res.metrics.next_unsolved_upsolve_target.problem_id, "2000C")
+            self.assertEqual({c.problem_id for c in res.candidates}, {"2000C", "1901B", "1902C"})
+        finally:
+            await db.dispose()
+
     async def test_catalog_sync_and_deterministic_autopsy_math(self) -> None:
         http = _cf_http_double()
         db = Database("sqlite+aiosqlite:///:memory:")
@@ -285,8 +356,14 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(prompts_seen), 1)
             self.assertNotIn("alice", prompts_seen[0])
             self.assertEqual(report.provider, "gemini")
+            self.assertEqual(len(report.seven_day_micro_plan), 7)
+            self.assertIn("1901B", report.seven_day_micro_plan[2])
+            self.assertIn("operation count", report.seven_day_micro_plan[1])
+            self.assertNotIn("FAKE", " ".join(report.seven_day_micro_plan))
+            self.assertEqual({c.problem_id for c in report.stretch_problems}, {"1901B", "1902C"})
+            self.assertNotIn(report.immediate_upsolve, report.recommended_problems)
             self.assertFalse(report.cached)
-            rec_urls = [r.url for r in report.recommended_problems]
+            rec_urls = [r.url for r in report.stretch_problems]
             self.assertNotIn("https://evil.example.com/hallucinated", rec_urls)
             self.assertNotIn("https://codeforces.com/problemset/problem/9999/Z", rec_urls)
             self.assertIn("https://codeforces.com/problemset/problem/1901/B", rec_urls)
@@ -347,7 +424,7 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
                 handle="alice",
                 contest_id="2000",
             )
-            rec_urls = [r.url for r in capped_report.recommended_problems]
+            rec_urls = [r.url for r in capped_report.stretch_problems]
             self.assertNotIn("https://evil.example.com/hallucinated", rec_urls)
             self.assertNotIn("https://codeforces.com/problemset/problem/9999/Z", rec_urls)
             self.assertIn("https://codeforces.com/problemset/problem/1901/B", rec_urls)
@@ -453,10 +530,10 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(review_res.status_code, 200)
                     body = review_res.json()
                     self.assertEqual(body["provider"], "deterministic")
-                    self.assertEqual(body["analysisVersion"], 2)
+                    self.assertEqual(body["analysisVersion"], 3)
                     self.assertEqual(body["metrics"]["totalPenaltyMinutesLost"], 80)
                     self.assertEqual(body["metrics"]["attemptedCount"], 3)
-                    self.assertAlmostEqual(body["metrics"]["solveAccuracyPct"], 33.3, places=1)
+                    self.assertAlmostEqual(body["metrics"]["solveAccuracyPct"], 20.0, places=1)
                     self.assertEqual(body["metrics"]["wrongSubmissions"], 4)
                     self.assertEqual(body["metrics"]["lastAcMinutes"], 15.0)
                     self.assertEqual(body["immediateUpsolve"]["problemId"], "2000B")
@@ -587,13 +664,13 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(m.solved_count, 2)
         self.assertEqual(m.attempted_count, 2)
-        self.assertEqual(m.solve_accuracy_pct, 100.0)
+        self.assertEqual(m.solve_accuracy_pct, 66.7)
         self.assertEqual(m.wrong_submissions, 1)
         self.assertEqual(m.time_to_first_ac_minutes, 10.0)
         self.assertEqual(m.last_ac_minutes, 40.0)
         self.assertEqual(m.contest_duration_minutes, 120)
 
-        # v2 cache busting: stale v1 cached report regenerates cleanly to v2
+        # Older cached reports must regenerate with submission accuracy.
         http = _cf_http_double()
         db = Database("sqlite+aiosqlite:///:memory:")
         try:
@@ -607,7 +684,7 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
             coach = CoachService(analytics=analytics, db=db)
 
             first = await coach.contest_review(platform_id="codeforces", handle="alice", contest_id="2000")
-            self.assertEqual(first.analysis_version, 2)
+            self.assertEqual(first.analysis_version, 3)
             # Overwrite DB with legacy v1 report
             v1_stale = first.model_copy(update={"analysis_version": 1, "headline": "OLD STALE V1"})
             async with db.session() as sess:
@@ -625,7 +702,7 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
 
             regenerated = await coach.contest_review(platform_id="codeforces", handle="alice", contest_id="2000")
             self.assertFalse(regenerated.cached)
-            self.assertEqual(regenerated.analysis_version, 2)
+            self.assertEqual(regenerated.analysis_version, 3)
             self.assertNotEqual(regenerated.headline, "OLD STALE V1")
         finally:
             await db.dispose()
