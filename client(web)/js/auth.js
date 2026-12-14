@@ -15,6 +15,10 @@ function endSession(timedOut = false) {
   state.historyId++
   state.reviewId++
   state.session = null
+  state.profiles = {}
+  state.leaderboard = []
+  state.activity = {}
+  state.coach = { platform: 'codeforces', handle: '', key: '', manual: false }
   state.data = {}
   state.review = null
   state.history = []
@@ -26,9 +30,28 @@ function endSession(timedOut = false) {
   if (timedOut) toast('Session expired. Please sign in again.')
 }
 
-async function logout() {
+async function logout(clearDevice = false) {
+  if (
+    clearDevice &&
+    !confirm(
+      'Sign out and remove all Codly handles, reports, plans and reminders for this account from this browser?',
+    )
+  )
+    return
+  const key = accountKey()
   try {
     await request('/api/v1/auth/logout', {}, { publicRequest: true })
+    if (clearDevice) {
+      save(key, null)
+    } else {
+      // Keep user-entered settings and checklist progress, drop downloaded data.
+      const data = read(key)
+      if (data) {
+        delete data.snapshot
+        data.reports = {}
+        save(key, data)
+      }
+    }
     window.google?.accounts.id.disableAutoSelect()
     endSession()
     save('session-change', Date.now())

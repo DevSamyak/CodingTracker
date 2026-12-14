@@ -4,7 +4,9 @@ function validHandle(handle) {
 function sessionDetails() {
   const { name, email } = state.session.user
   return `<section><h3>${esc(name)}</h3><small>${esc(email)}</small>
- <button data-action="logout">${icon('logout')} Sign out</button></section>`
+ <button data-action="logout">${icon('logout')} Sign out</button>
+ <small>Signing out clears cached reports. Handles and preferences stay on this device.</small>
+ <button data-action="logout-clear" class="quiet">Sign out and clear this device</button></section>`
 }
 function manageHandles() {
   if (!state.session) return ''

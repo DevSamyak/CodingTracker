@@ -186,6 +186,7 @@ document.addEventListener('click', (event) => {
   if (action === 'reset') return resetApp()
   const handlers = {
     logout: () => logout(),
+    'logout-clear': () => logout(true),
     view: (name) => {
       if (name === 'Analysis' && state.view === 'Home' && coachIds.includes(state.selected)) {
         return openLatest(state.selected)

@@ -232,9 +232,7 @@ async function runReview(force = false) {
   } catch (error) {
     if (version !== state.reviewId) return
     state.reviewError =
-      error.status === 429
-        ? 'Fresh review limit reached. Cached reports are still available. ' + error.message
-        : error.message
+      error.status === 429 ? error.message + ' Cached reports are still available.' : error.message
     if (saved) state.review = { ...saved, cached: true }
     else if (error.status === 404 && round) {
       state.reviewError = 'Detailed review unavailable. Showing the selected contest result.'
