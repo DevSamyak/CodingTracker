@@ -94,3 +94,41 @@ def test_proxied_web_origin(web):
     assert client.post("/api/v1/auth/logout").status_code == 403
     client.headers["Origin"] = "https://codly.example.org"
     assert client.post("/api/v1/auth/logout").is_success
+
+
+def test_session_hint_and_unavailable_storage(web):
+    client, _, settings = web
+    url = "/api/v1/auth/config"
+    response = client.get(url)
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {"clientId": settings.google_client_id, "hasSession": False}
+    assert client.get("/api/v1/auth/me").status_code == 401
+    assert login(client).is_success
+    assert client.get(url).json()["hasSession"] is True
+    client.cookies.clear()
+    client.cookies.set(auth.COOKIE, "invalid")
+    assert client.get(url).json()["hasSession"] is False
+    client.app.state.account_storage_available = False
+    assert client.get(url).json() == {
+        "clientId": None, "hasSession": False, "reason": "storage_unavailable"
+    }
+    assert login(client).status_code == 503
+    settings.jwt_secret = ""
+    assert client.get(url).json()["reason"] == "not_configured"
+
+
+@pytest.mark.asyncio
+async def test_startup_recovers_from_transient_postgres_failure():
+    from unittest.mock import AsyncMock, MagicMock
+    from app import main
+
+    db = MagicMock(is_sqlite=False, dispose=AsyncMock())
+    bootstrap = AsyncMock(side_effect=[TimeoutError(), None])
+    app = FastAPI()
+    with patch.object(main, "Database", return_value=db), \
+         patch.object(main, "bootstrap_schema", bootstrap), \
+         patch.object(main.asyncio, "sleep", AsyncMock()):
+        async with main.lifespan(app):
+            assert app.state.account_storage_available
+            assert app.state.services.db is db
+            assert bootstrap.await_count == 2

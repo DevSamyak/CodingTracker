@@ -77,8 +77,12 @@ def decode(request: Request):
 
 @router.get("/config")
 async def config(request: Request):
-    ready = configured() and getattr(request.app.state, "account_storage_available", True)
-    return {"clientId": get_settings().google_client_id if ready else None}
+    if not configured():
+        return {"clientId": None, "hasSession": False, "reason": "not_configured"}
+    if not getattr(request.app.state, "account_storage_available", True):
+        return {"clientId": None, "hasSession": False, "reason": "storage_unavailable"}
+    # A valid signature only signals whether to request /me, which checks revocation.
+    return {"clientId": get_settings().google_client_id, "hasSession": decode(request) is not None}
 
 
 @router.post("/google")

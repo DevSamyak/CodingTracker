@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -39,14 +40,24 @@ async def lifespan(app: FastAPI):
     db: Database | None = None
     try:
         db = Database(db_url)
-        await bootstrap_schema(db.engine)
-    except Exception:
+        # A sleeping Postgres instance can miss the first connection at startup.
+        for attempt in range(3):
+            try:
+                await bootstrap_schema(db.engine)
+                break
+            except (OSError, TimeoutError) as exc:
+                if db.is_sqlite or attempt == 2:
+                    raise
+                log.warning("Database startup failed (%s), retrying.", type(exc).__name__)
+                await asyncio.sleep(2 ** attempt)
+    except Exception as exc:
         if db is not None:
             await db.dispose()
         if db_url == sqlite_url:
             raise
         app.state.account_storage_available = False
-        log.warning("Database unavailable. falling back to local SQLite with web sign-in disabled.")
+        log.warning("Database unavailable (%s), falling back to local SQLite with web sign-in disabled.",
+                    type(getattr(exc, "orig", exc)).__name__)
         db = Database(sqlite_url)
         try:
             await bootstrap_schema(db.engine)
