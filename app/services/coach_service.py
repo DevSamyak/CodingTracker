@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.runnables import Runnable
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from ..core.errors import RateLimitError
 from ..db.models import AIReport
@@ -404,8 +404,8 @@ async def _generate_draft(llm: Optional[Runnable[Any, Any]], autopsy: AutopsyRes
         raw = await llm.ainvoke(prompt, config={"callbacks": [spy]})
         provider: CoachProvider = spy.provider if spy.provider in ("gemini", "groq") else "gemini"  # type: ignore[assignment]
         return _coerce_draft(raw), provider
-    except Exception as exc:
-        log.warning("Coach LLM failed after fallbacks; using deterministic coach: %r", exc)
+    except Exception:
+        log.warning("AI service unavailable. Returning calculated feedback.")
         return build_deterministic_draft(autopsy), "deterministic"
 
 
@@ -416,21 +416,36 @@ class CoachService:
         analytics: AnalyticsService,
         db: Database,
         llm: Optional[Runnable[Any, Any]] = None,
+        daily_ai_limit: int = 100,
     ):
         self._analytics = analytics
         self._db = db
         self._llm = llm
-        self._daily_counts: Dict[str, int] = {}
+        self._daily_ai_limit = daily_ai_limit
 
-    def _check_and_increment_quota(self, rate_limit_key: Optional[str], platform_id: str, handle: str) -> None:
-        if not rate_limit_key:
-            return
-        day = utcnow().strftime("%Y-%m-%d")
-        quota_key = f"{day}:{rate_limit_key}:{platform_id}:{handle.lower()}"
-        used = self._daily_counts.get(quota_key, 0)
-        if used >= DAILY_COACH_LIMIT:
-            raise RateLimitError(COACH_LIMIT_MESSAGE)
-        self._daily_counts[quota_key] = used + 1
+    async def _reserve_review(self, account_id: str) -> None:
+        # SQLite and PostgreSQL both check and increment in one statement.
+        # If either limit is reached the whole transaction rolls back.
+        day = utcnow().date().isoformat()
+        reserve = text("""
+            INSERT INTO coach_usage (scope, day, uses) VALUES (:scope, :day, 1)
+            ON CONFLICT (scope) DO UPDATE SET
+                day = :day,
+                uses = CASE WHEN coach_usage.day = :day THEN coach_usage.uses + 1 ELSE 1 END
+            WHERE coach_usage.day <> :day OR coach_usage.uses < :limit
+            RETURNING uses
+        """)
+        async with self._db.session() as session:
+            for scope, limit, message in (
+                ("user:" + account_id, DAILY_COACH_LIMIT, COACH_LIMIT_MESSAGE),
+                ("global", self._daily_ai_limit, "Daily AI capacity reached. Try again tomorrow."),
+            ):
+                if not limit:
+                    raise RateLimitError(message)
+                result = await session.execute(reserve, {"scope": scope, "day": day, "limit": limit})
+                if result.scalar_one_or_none() is None:
+                    raise RateLimitError(message)
+            await session.commit()
 
     async def contest_review(
         self,
@@ -438,7 +453,7 @@ class CoachService:
         platform_id: PlatformId,
         handle: str,
         contest_id: str,
-        rate_limit_key: Optional[str] = None,
+        account_id: Optional[str] = None,
         force_regenerate: bool = False,
     ) -> ContestCoachReport:
         clean_handle = handle.strip()
@@ -454,15 +469,17 @@ class CoachService:
                                               contest_id=clean_cid, contest_name=result.event),
             )
 
-        if not force_regenerate:
+        if account_id and not force_regenerate:
             cached = await _load_cached_report(self._db, platform_id, clean_handle, clean_cid)
             if cached is not None and getattr(cached, "analysis_version", 1) >= 3:
                 return cached
 
-        self._check_and_increment_quota(rate_limit_key, platform_id, clean_handle)
-
         autopsy = await self._analytics.build_autopsy(platform_id, clean_handle, clean_cid)
-        draft, provider = await _generate_draft(self._llm, autopsy)
+        # Flutter has no account login. Its public report never uses paid AI or the AI cache.
+        llm = self._llm if account_id else None
+        if llm is not None and account_id:
+            await self._reserve_review(account_id)
+        draft, provider = await _generate_draft(llm, autopsy)
         clean_draft = sanitize_llm_draft(draft, autopsy)
 
         m = autopsy.metrics
@@ -486,5 +503,6 @@ class CoachService:
             cached=False,
             created_at=utcnow(),
         )
-        await _save_report(self._db, report)
+        if account_id:
+            await _save_report(self._db, report)
         return report

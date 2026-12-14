@@ -10,7 +10,8 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", env_prefix="CPT_", extra="ignore")
 
-    cors_origins: List[str] = ["*"]
+    cors_origins: List[str] = Field(default_factory=list)
+    daily_ai_limit: int = Field(default=100, ge=0)
     google_client_id: str = Field(default="", validation_alias=AliasChoices("GOOGLE_CLIENT_ID", "CPT_GOOGLE_CLIENT_ID"))
     jwt_secret: str = Field(default="", repr=False, validation_alias=AliasChoices("JWT_SECRET", "CPT_JWT_SECRET"))
     web_dir: str = ""

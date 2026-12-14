@@ -350,7 +350,7 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
                 platform_id="codeforces",
                 handle="alice",
                 contest_id="2000",
-                rate_limit_key="user-1",
+                account_id="user-1",
             )
             # Single LLM call + single post-check sanitize pass removes hallucinated links/IDs
             self.assertEqual(len(prompts_seen), 1)
@@ -375,7 +375,7 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
                 platform_id="codeforces",
                 handle="alice",
                 contest_id="2000",
-                rate_limit_key="user-1",
+                account_id="user-1",
             )
             self.assertTrue(cached.cached)
             self.assertEqual(len(prompts_seen), 1)
@@ -386,16 +386,25 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
                     platform_id="codeforces",
                     handle="alice",
                     contest_id=cid,
-                    rate_limit_key="user-1",
+                    account_id="user-1",
                 )
+            # A new worker and a different public handle must share the same account quota.
+            coach = CoachService(analytics=analytics, db=db, llm=fake_llm)
             with self.assertRaises(RateLimitError) as ctx:
                 await coach.contest_review(
                     platform_id="codeforces",
-                    handle="alice",
+                    handle="bob",
                     contest_id="2005",
-                    rate_limit_key="user-1",
+                    account_id="user-1",
                 )
             self.assertIn("5 contest analyses per day", str(ctx.exception))
+            public = await coach.contest_review(platform_id="codeforces", handle="alice", contest_id="2000")
+            self.assertEqual(public.provider, "deterministic")
+            self.assertFalse(public.cached)
+            self.assertEqual(len(prompts_seen), 5)
+            self.assertTrue((await coach.contest_review(
+                account_id="user-1", platform_id="codeforces", handle="alice", contest_id="2000"
+            )).cached)
         finally:
             await db.dispose()
 
@@ -420,6 +429,7 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
                 llm=RunnableLambda(always_hallucinate).with_config(tags=["gemini"]),
             )
             capped_report = await capped_coach.contest_review(
+                account_id="user-1",
                 platform_id="codeforces",
                 handle="alice",
                 contest_id="2000",
@@ -475,6 +485,7 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
                 llm=failover_llm,
             )
             failover_report = await failover_coach.contest_review(
+                account_id="user-1",
                 platform_id="codeforces",
                 handle="alice",
                 contest_id="2001",
@@ -683,7 +694,7 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
             analytics = AnalyticsService(http=http, profiles=profiles, db=db)
             coach = CoachService(analytics=analytics, db=db)
 
-            first = await coach.contest_review(platform_id="codeforces", handle="alice", contest_id="2000")
+            first = await coach.contest_review(account_id="user-1", platform_id="codeforces", handle="alice", contest_id="2000")
             self.assertEqual(first.analysis_version, 3)
             # Overwrite DB with legacy v1 report
             v1_stale = first.model_copy(update={"analysis_version": 1, "headline": "OLD STALE V1"})
@@ -700,7 +711,7 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
                 row.report_json = v1_stale.model_dump_json(by_alias=True)
                 await sess.commit()
 
-            regenerated = await coach.contest_review(platform_id="codeforces", handle="alice", contest_id="2000")
+            regenerated = await coach.contest_review(account_id="user-1", platform_id="codeforces", handle="alice", contest_id="2000")
             self.assertFalse(regenerated.cached)
             self.assertEqual(regenerated.analysis_version, 3)
             self.assertNotEqual(regenerated.headline, "OLD STALE V1")

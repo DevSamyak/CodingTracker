@@ -80,3 +80,12 @@ class WebSession(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     account_id: Mapped[str] = mapped_column(ForeignKey("web_accounts.id"), index=True)
     expires_at: Mapped[int] = mapped_column(Integer, index=True)
+
+
+class CoachUsage(Base):
+    """One reusable row per account and one for the whole service."""
+    __tablename__ = "coach_usage"
+
+    scope: Mapped[str] = mapped_column(String(64), primary_key=True)
+    day: Mapped[str] = mapped_column(String(10))
+    uses: Mapped[int] = mapped_column(Integer)

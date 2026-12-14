@@ -38,3 +38,13 @@ against fixtures through a fake `HttpClient`).
 - CodeChef and AtCoder use HTML/public endpoints and can break if those sites change layout.
 - Cache uses the database `cache_entries` table with `last_fetched_at` + TTL checks (serving stale copies if upstream fails).
 - Hosting from a datacenter IP may get blocked by some of these sites; if so, route through a proxy.
+
+
+## Public deployment security
+
+- Serve the website and API on one origin. Set `CPT_WEB_ORIGIN` to the exact HTTPS website origin on Render. The Vercel proxy uses relative URLs. Cross-origin browser access is disabled by default.
+- Set `GOOGLE_CLIENT_ID` and a private, stable `JWT_SECRET` generated from at least 32 random bytes on the server. Google verifies identity. The server checks the signed cookie and the database session on each account request. Logout revokes the session.
+- Public profiles and calculated contest feedback remain available to the mobile client. Only signed-in accounts can trigger AI generation. Fresh AI reviews are limited to five per account per UTC day across all handles. `CPT_DAILY_AI_LIMIT` defaults to 100 site-wide. The counters share the existing database. Cached reports do not consume a review. A generation attempt counts even if the AI provider fails. Set provider spending limits separately.
+- Short request bursts are limited by client address per process. Users behind the same proxy may share that limit. The database counters survive restarts.
+- Remote PostgreSQL connections require TLS and a valid server certificate. SQLite stays available locally. Verify disk encryption and backups in the database provider dashboard.
+- Sign out removes downloaded browser caches. On a shared device choose **Sign out and clear this device** to also remove handles, reminders and saved practice progress for your account.

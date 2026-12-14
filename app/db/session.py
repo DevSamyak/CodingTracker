@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import ssl
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, Optional
 
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -29,8 +31,13 @@ class Database:
     def __init__(self, url: str, *, echo: bool = False):
         self.url = url
         self.is_sqlite = url.startswith("sqlite")
-        kwargs: dict = {"echo": echo, "future": True}
+        kwargs: dict = {"echo": echo, "future": True, "hide_parameters": True}
         if not self.is_sqlite:
+            address = make_url(url)
+            if address.host and address.host not in {"localhost", "127.0.0.1", "::1"}:
+                # asyncpg takes an SSL context rather than libpq connection flags.
+                url = address.difference_update_query(["ssl", "sslmode", "sslrootcert", "channel_binding"])
+                kwargs["connect_args"] = {"ssl": ssl.create_default_context()}
             kwargs["pool_pre_ping"] = True
             kwargs["pool_size"] = 5
             kwargs["max_overflow"] = 5

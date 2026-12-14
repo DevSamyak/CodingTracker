@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2.id_token import verify_oauth2_token
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel, Field, SecretStr
 from requests.exceptions import RequestException
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
@@ -38,7 +38,7 @@ router = APIRouter(prefix="/auth", tags=["auth"], dependencies=[Depends(check_or
 
 
 class GoogleLogin(BaseModel):
-    idToken: SecretStr
+    idToken: SecretStr = Field(min_length=1, max_length=8192)
 
 
 def verify_identity(token: str, client_id: str):
@@ -146,7 +146,12 @@ async def sign_out(request: Request, response: Response, services: Services = De
     return {"signedOut": True}
 
 
-async def check_web_session(request: Request, services: Services = Depends(get_services)):
-    # The Flutter client and existing public integrations do not use web sessions.
-    if request.headers.get("x-codly-web") == "1":
-        await current_user(request, services)
+async def check_web_session(request: Request, response: Response,
+                            services: Services = Depends(get_services)) -> str | None:
+    """Only a validated session can supply an account ID. Public clients get none."""
+    if "x-codly-web" not in request.headers and COOKIE not in request.cookies:
+        return None
+    if request.method == "POST":
+        check_origin(request, response)
+    session = await current_user(request, services)
+    return session["user"]["id"]

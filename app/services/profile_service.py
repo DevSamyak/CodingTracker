@@ -91,7 +91,8 @@ class ProfileService:
                 profile = await self.profile(item.platform_id, item.handle, force=force)
                 return BatchResult(platform_id=item.platform_id, handle=item.handle, profile=profile)
             except AppError as exc:
-                return BatchResult(platform_id=item.platform_id, handle=item.handle, error=exc.message)
+                message = exc.message if exc.status_code < 500 else "Profile temporarily unavailable"
+                return BatchResult(platform_id=item.platform_id, handle=item.handle, error=message)
             except Exception:  # never let one bad item sink the whole batch
                 return BatchResult(platform_id=item.platform_id, handle=item.handle, error="Unexpected error")
 

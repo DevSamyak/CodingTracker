@@ -19,7 +19,11 @@ async def list_contests(
     flat: Optional[List[str]] = None
     if platforms:
         flat = [p.strip() for item in platforms for p in item.split(",") if p.strip()]
-    return await svc.contests.upcoming(flat, force=force)
+    result = await svc.contests.upcoming(flat, force=force)
+    for warning in result.warnings:
+        if not warning.message.startswith("Using cached contests"):
+            warning.message = "Could not load contests"
+    return result
 
 
 @router.get("/potd", response_model=PotdResponse, summary="Problem of the day")
