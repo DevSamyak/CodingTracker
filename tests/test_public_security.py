@@ -62,10 +62,13 @@ async def test_shared_daily_budget_and_rollback():
         await db.dispose()
 
 
-def test_remote_postgres_requires_a_verified_certificate():
+def test_remote_postgres_requires_a_verified_certificate(monkeypatch, tmp_path):
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "missing.pem"))
+    monkeypatch.setenv("SSL_CERT_DIR", str(tmp_path))
     with patch("app.db.session.create_async_engine") as engine:
         Database("postgresql+asyncpg://db.example.org/codly?sslmode=require")
         context = engine.call_args.kwargs["connect_args"]["ssl"]
+        assert context.cert_store_stats()["x509_ca"] > 0
         assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
         assert engine.call_args.kwargs["hide_parameters"]
 

@@ -7,6 +7,7 @@ import ssl
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, Optional
 
+import certifi
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -37,7 +38,9 @@ class Database:
             if address.host and address.host not in {"localhost", "127.0.0.1", "::1"}:
                 # asyncpg takes an SSL context rather than libpq connection flags.
                 url = address.difference_update_query(["ssl", "sslmode", "sslrootcert", "channel_binding"])
-                kwargs["connect_args"] = {"ssl": ssl.create_default_context()}
+                # Supply public roots even when the container lacks a usable OS trust store.
+                context = ssl.create_default_context(cafile=certifi.where())
+                kwargs["connect_args"] = {"ssl": context}
             kwargs["pool_pre_ping"] = True
             kwargs["pool_size"] = 5
             kwargs["max_overflow"] = 5

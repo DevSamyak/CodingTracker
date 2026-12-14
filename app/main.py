@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import ssl
 import time
 from contextlib import asynccontextmanager
 
@@ -45,7 +46,11 @@ async def lifespan(app: FastAPI):
             try:
                 await bootstrap_schema(db.engine)
                 break
-            except (OSError, TimeoutError) as exc:
+            except ssl.SSLCertVerificationError as exc:
+                # A retry cannot fix an invalid certificate. Never log the DSN.
+                log.error("Database TLS verification failed (code %s).", getattr(exc, "verify_code", None))
+                raise
+            except OSError as exc:
                 if db.is_sqlite or attempt == 2:
                     raise
                 log.warning("Database startup failed (%s), retrying.", type(exc).__name__)
