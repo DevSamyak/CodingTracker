@@ -8,14 +8,32 @@ function profileCard(p) {
 function home() {
   const ids = state.data.order.filter((id) => state.profiles[id])
   const profile = state.profiles[state.selected] || state.profiles[ids[0]]
-  const latest = state.data.reports[state.data.latest]
+  if (profile) state.selected = profile.platformId
+  const id = state.selected
   return `<section class="reveal"><div class="between wrap"><h2>Connected profiles</h2><button data-action="settings" class="small">${icon('add')} Connect handle / Reorder</button></div>
  ${state.busy && !ids.length ? skeleton(195) : ids.length ? `<div class="profiles" aria-label="Connected profile cards">${ids.map((id) => profileCard(state.profiles[id])).join('')}</div>` : `<div class="panel stack"><h3>Connect your first profile</h3><p>Add a public handle to start tracking your progress.</p><div class="actions"><button class="primary" data-action="settings">Connect handle</button></div></div>`}</section>
- <div class="double reveal">${goalCard()}
- <section class="panel spotlight"><div class="spot"><span class="pill">${icon('auto_awesome')} AI coach</span><h2>${esc(latest?.headline || 'Review your last contest')}</h2>
- <p>${esc(latest?.metrics?.contestName || 'See where you lost time and which problems to revisit.')}</p>
- <button class="primary small" data-action="latest">${latest ? 'View report' : 'Analyze contest'} ${icon('arrow_forward')}</button></div></section></div>
+ <div class="double reveal" id="platform-summary">${platformSummary(id)}</div>
  ${profile ? activityHub(profile) : ''}`
+}
+function platformSummary(id) {
+  const name = platforms[id].name
+  const supported = coachIds.includes(id)
+  const historyOnly = id === 'leetcode'
+  const report = latestReport(id)
+  const title =
+    report?.headline || (historyOnly ? 'Review your last contest' : 'Analyze your last contest')
+  const detail =
+    report?.metrics?.contestName ||
+    (historyOnly
+      ? 'See your rank and rating changes. Deeper AI analysis is unavailable for LeetCode.'
+      : 'See where you lost time and which problems to revisit.')
+  return `${goalCard(id)}
+  <section class="panel spotlight"><div class="spot">
+    <span class="pill">${badge(id)} ${name} · ${historyOnly ? 'Contest history' : 'AI coach'}</span>
+    <h2>${supported ? esc(title) : 'Contest analysis unavailable'}</h2>
+    <p>${supported ? esc(detail) : 'CodeChef contest analysis is not supported yet.'}</p>
+    ${supported ? `<button class="primary small" data-action="latest" data-value="${id}">${report ? 'View report' : historyOnly ? 'View history' : 'Analyze contest'} ${icon('arrow_forward')}</button>` : ''}
+  </div></section>`
 }
 function dailyChallenge() {
   const daily = state.potd
@@ -46,6 +64,7 @@ function setupCarousel() {
     if (active.dataset.value === state.selected) return
     state.selected = active.dataset.value
     for (const card of list.children) card.setAttribute('aria-pressed', card === active)
+    document.getElementById('platform-summary').innerHTML = platformSummary(state.selected)
     document.getElementById('hub').outerHTML = activityHub(state.profiles[state.selected])
   })
 }
@@ -59,21 +78,26 @@ function selectProfile(id) {
   state.selected = id
   render()
 }
-function totalOn(key) {
-  return Object.values(state.activity).reduce(
-    (sum, days) => sum + Number(days[key] || 0),
-    state.data.manual[key] || 0,
-  )
-}
-function goalCard() {
-  const solved = totalOn(dayKey()),
-    target = state.data.goal
+function activityStats(days, today = new Date()) {
+  const count = (offset) => Number(days[dayKey(offset, today)]) || 0
+  const current = count(0)
+  // Yesterday's streak stays active until the end of today.
+  const start = current > 0 ? 0 : 1
   let streak = 0
-  const start = solved ? 0 : 1
-  while (totalOn(dayKey(-start - streak)) > 0) streak++
-  return `<section class="panel stack" id="goal"><div class="between wrap"><h2 class="row"><span class="warn">${icon('local_fire_department')}</span>${streak} day streak</h2><button data-action="solve" class="small">+1 solve</button></div>
- <div class="between"><span class="row">${icon('track_changes')} Daily goal</span><strong class="mono">${solved} / ${target}</strong></div>
- ${progress(solved, target)}<div class="between wrap"><small>Daily target</small><div class="tabs">${[1, 2, 3, 5].map((n) => `<button class="${target === n ? 'active' : ''}" data-action="goal" data-value="${n}">${n}</button>`).join('')}</div></div></section>`
+  while (count(-start - streak) > 0) streak++
+  return { current, streak }
+}
+function goalCard(id) {
+  const days = state.activity[id]
+  const target = state.data.goal
+  const source = platforms[id].name
+  const unit = ['leetcode', 'codechef'].includes(id) ? 'submissions' : 'accepted submissions'
+  if (!days)
+    return `<section class="panel stack" id="goal" data-platform="${id}"><h3>${source} streak</h3><p>${state.busy ? 'Loading activity…' : state.data.handles[id] ? 'Daily activity unavailable.' : 'Connect a profile to track your streak.'}</p></section>`
+  const { current, streak } = activityStats(days)
+  return `<section class="panel stack" id="goal" data-platform="${id}" data-day-key="${dayKey()}"><div class="between wrap"><h2 class="row"><span class="warn">${icon('local_fire_department')}</span>${streak} day streak</h2><small>${source}${state.activityErrors[id] ? ' · Last known activity' : ''}</small></div>
+ <div class="between wrap"><span class="row">${icon('track_changes')} Today’s ${unit}</span><strong class="mono">${current} / ${target}</strong></div>
+ ${progress(current, target)}<div class="between wrap"><small>Daily target</small><div class="tabs">${[1, 2, 3, 5].map((n) => `<button class="${target === n ? 'active' : ''}" data-action="goal" data-value="${n}">${n}</button>`).join('')}</div></div></section>`
 }
 function progress(value, total) {
   const pct = Math.min(100, Math.round((100 * value) / (total || 1)))
@@ -82,13 +106,8 @@ function progress(value, total) {
 function setGoal(n) {
   state.data.goal = Number(n)
   saveState()
-  document.getElementById('goal').outerHTML = goalCard()
-}
-function logSolve() {
-  const today = dayKey()
-  state.data.manual[today] = (state.data.manual[today] || 0) + 1
-  setGoal(state.data.goal)
-  if (totalOn(today) === state.data.goal) celebrate()
+  const card = document.getElementById('goal')
+  card.outerHTML = goalCard(card.dataset.platform)
 }
 document.addEventListener('pointerover', (e) => {
   if (e.target.dataset.label) document.getElementById('day-info').textContent = e.target.dataset.label

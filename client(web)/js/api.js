@@ -90,22 +90,51 @@ async function syncProfiles(force, seq) {
   state.leaderboard = others
   state.stale = Boolean(data.stale || mine.some((r) => r.profile.isStale))
   state.warnings.push(...(data.degradedProviders || []))
-  await Promise.all(
-    mine.map(async (row) => {
-      const { platformId: id, handle } = row
-      try {
-        const activity = await request(
-          profilePath(id, handle) +
-            '/activity?limit=500&tzOffsetMinutes=' +
-            -new Date().getTimezoneOffset(),
-        )
-        if (seq === state.syncId) state.activity[id] = activity.days || {}
-      } catch {
-        if (seq === state.syncId) state.warnings.push(platforms[id].name + ' activity unavailable')
-      }
-    }),
-  )
+  await Promise.all(mine.map(({ platformId, handle }) => loadActivity(platformId, handle, seq)))
 }
+
+async function loadActivity(id, handle, seq) {
+  state.nextActivityRefresh[id] = Date.now() + 10 * 60000
+  try {
+    const activity = await request(
+      profilePath(id, handle) +
+        '/activity?limit=10000&tzOffsetMinutes=' +
+        -new Date().getTimezoneOffset(),
+    )
+    if (seq !== state.syncId || handle !== state.data.handles[id]) return
+    state.activity[id] = activity.days || {}
+    state.nextActivityRefresh[id] = Date.now() + 10 * 60000
+    delete state.activityErrors[id]
+  } catch {
+    if (seq !== state.syncId) return
+    state.activityErrors[id] = true
+    // Back off after an unavailable provider, keeping last known data visible.
+    state.nextActivityRefresh[id] = Date.now() + 60000
+  }
+}
+
+async function refreshDailyActivity() {
+  const card = document.getElementById('goal')
+  if (!card || state.busy) return
+  const id = card.dataset.platform
+  const handle = state.data.handles[id]
+  if (!handle || !state.profiles[id]) return
+  const midnight = card.dataset.dayKey && card.dataset.dayKey !== dayKey()
+  if (!midnight && Date.now() < state.nextActivityRefresh[id]) return
+  if (midnight) card.outerHTML = goalCard(id)
+  const seq = state.syncId
+  await loadActivity(id, handle, seq)
+  if (seq !== state.syncId) return
+  if (state.data.snapshot) {
+    state.data.snapshot.activity = state.activity
+    saveState()
+  }
+  const current = document.getElementById('goal')
+  if (current?.dataset.platform !== id) return
+  current.outerHTML = goalCard(id)
+  document.getElementById('hub').outerHTML = activityHub(state.profiles[id])
+}
+
 async function syncAll(force = false) {
   const seq = ++state.syncId
   state.busy = true

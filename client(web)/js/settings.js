@@ -103,7 +103,6 @@ function saveHandles(e) {
 }
 function clearReports() {
   state.data.reports = {}
-  state.data.latest = ''
   clearReview()
   saveState()
   closeSheet()

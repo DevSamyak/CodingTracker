@@ -186,12 +186,16 @@ document.addEventListener('click', (event) => {
   if (action === 'reset') return resetApp()
   const handlers = {
     logout: () => logout(),
-    view: navigate,
+    view: (name) => {
+      if (name === 'Analysis' && state.view === 'Home' && coachIds.includes(state.selected)) {
+        return openLatest(state.selected)
+      }
+      navigate(name)
+    },
     sync: () => syncAll(true),
     profile: openProfile,
     select: selectProfile,
     goal: setGoal,
-    solve: logSolve,
     filter: filterContests,
     remind: toggleReminder,
     calendar: downloadCalendar,
@@ -232,6 +236,7 @@ function tick() {
   const label = document.getElementById('sync-time')
   if (label) label.textContent = freshness()
   updateContests()
+  if (state.view === 'Home' && !document.hidden) refreshDailyActivity()
 }
 applyTheme()
 restoreSession()

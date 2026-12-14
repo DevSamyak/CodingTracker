@@ -62,15 +62,15 @@ function loadAccount() {
     handles: {},
     order: [...platformIds],
     goal: 3,
-    manual: {},
     reminders: {},
     plans: {},
     reports: {},
-    latest: '',
     rivals: Object.fromEntries(platformIds.map((id) => [id, []])),
   })
   Object.assign(state, {
     profiles: {},
+    nextActivityRefresh: {},
+    activityErrors: {},
     activity: {},
     leaderboard: [],
     contests: [],

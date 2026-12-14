@@ -27,16 +27,37 @@ function jumpToReview(index) {
   state.coach.key = historyKey(profileRounds[index])
   navigate('Analysis')
 }
-function openLatest() {
-  const report = state.data.reports[state.data.latest]
+function latestReport(platform) {
+  const handle = state.data.handles[platform]
+  if (!handle || !coachIds.includes(platform)) return null
+  return Object.values(state.data.reports)
+    .filter(
+      (report) =>
+        report.platformId === platform &&
+        report.handle === handle &&
+        (platform !== 'leetcode' || report.round || report.contestResult),
+    )
+    .sort(
+      (a, b) =>
+        (b.viewedAt || Date.parse(b.createdAt) || 0) - (a.viewedAt || Date.parse(a.createdAt) || 0),
+    )[0]
+}
+function rememberReport(key) {
+  state.data.reports[key] = { ...state.review, viewedAt: Date.now() }
+  saveState()
+}
+function openLatest(platform) {
+  if (!coachIds.includes(platform)) return
+  const report = latestReport(platform)
+  resetCoach(platform)
   if (report) {
-    resetCoach(report.platformId)
     state.coach.handle = report.handle
     state.coach.key = report.requestedKey || report.contestId
     state.coach.manual = !!report.manual
-    if (report.analysisVersion >= 3) state.review = { ...report, cached: true }
-    else state.reviewError = 'This report uses the old accuracy calculation. Analyze again to update it.'
-  } else if (coachIds.includes(state.selected)) resetCoach(state.selected)
+    if (report.analysisVersion >= 3 || platform === 'leetcode')
+      state.review = { ...report, cached: true }
+    else state.reviewError = 'Analyze this contest again to update the saved report.'
+  }
   navigate('Analysis')
 }
 function toggleCustom() {
@@ -155,12 +176,24 @@ async function runReview(force = false) {
   const saved = previous?.analysisVersion >= 3 ? previous : null
   clearReview()
   if (platform === 'leetcode' && round) {
-    state.review = { platformId: platform, handle, contestId, round, historyOnly: true }
+    state.review = {
+      platformId: platform,
+      handle,
+      contestId,
+      round,
+      historyOnly: true,
+      headline: round.event,
+      requestedKey: key,
+      manual,
+      analysisVersion: 3,
+    }
+    rememberReport(cacheKey)
     refreshOutput()
     return
   }
   if (!force && saved) {
     state.review = { ...saved, cached: true }
+    rememberReport(cacheKey)
     refreshOutput()
     return
   }
@@ -195,9 +228,7 @@ async function runReview(force = false) {
       contestId: report.contestId || contestId,
     }
     if (force || !saved) delete state.data.plans[cacheKey]
-    state.data.reports[cacheKey] = state.review
-    state.data.latest = cacheKey
-    saveState()
+    rememberReport(cacheKey)
   } catch (error) {
     if (version !== state.reviewId) return
     state.reviewError =
