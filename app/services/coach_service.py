@@ -1,18 +1,21 @@
-"""Plain async AI Coach service with single-pass grounding sanitization and 5/day fresh quota."""
+"""Contest reviews, validated practice plans and per-account progress."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from sqlalchemy.orm.exc import StaleDataError
+from sqlalchemy.exc import IntegrityError
+from typing import Any, List, Literal, Optional
 
 from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.runnables import Runnable
 from pydantic import BaseModel, Field
 from sqlalchemy import select, text
 
-from ..core.errors import RateLimitError
-from ..db.models import AIReport
+from ..core.errors import BadRequestError, RateLimitError, UnauthorizedError
+from ..db.models import AIReport, CoachingPlan
 from ..db.session import Database
 from ..providers.base import utcnow
 from ..schemas.models import (
@@ -22,7 +25,8 @@ from ..schemas.models import (
     ProblemCandidate,
     RecommendedProblem,
 )
-from .analytics_service import AnalyticsService, AutopsyResult
+from .analytics_service import AnalyticsService, AutopsyResult, _judged
+from .coaching_graph import Decision, Practice, coaching_graph, contest_facts, build_anonymized_prompt
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +36,8 @@ COACH_LIMIT_MESSAGE = "AI Coach limit reached (5 contest analyses per day). Cach
 
 
 class _LLMCoachDraft(BaseModel):
+    day_tasks: list[str | None] = Field(default_factory=list)
+    question: str | None = None
     headline: str
     rank_cost_analysis: str
     immediate_upsolve: Optional[RecommendedProblem] = None
@@ -58,133 +64,28 @@ def build_coach_llm(
     gemini_model: str = "gemini-2.5-flash",
     groq_model: str = "llama-3.3-70b-versatile",
     timeout_seconds: float = 20.0,
-) -> Optional[Runnable[Any, Any]]:
+) -> tuple | None:
     """Build structured-output runnable with Gemini primary -> Groq fallback."""
     gemini_key = gemini_api_key.strip()
     groq_key = groq_api_key.strip()
-    primary: Optional[Runnable[Any, Any]] = None
-    fallback: Optional[Runnable[Any, Any]] = None
-
+    models = []
     if gemini_key:
         from langchain_google_genai import ChatGoogleGenerativeAI
-
-        primary = (
-            ChatGoogleGenerativeAI(
-                model=gemini_model,
-                google_api_key=gemini_key,
-                temperature=0.3,
-                timeout=timeout_seconds,
-            )
-            .with_structured_output(_LLMCoachDraft)
-            .with_config(tags=["gemini"])
-        )
-
+        models.append(("gemini", ChatGoogleGenerativeAI(
+            model=gemini_model, google_api_key=gemini_key, temperature=0.3,
+            timeout=timeout_seconds, max_retries=1)))
     if groq_key:
         from langchain_groq import ChatGroq
+        models.append(("groq", ChatGroq(
+            model=groq_model, groq_api_key=groq_key, temperature=0.3,
+            timeout=timeout_seconds, max_retries=0)))
 
-        fallback = (
-            ChatGroq(
-                model=groq_model,
-                groq_api_key=groq_key,
-                temperature=0.3,
-                timeout=timeout_seconds,
-            )
-            .with_structured_output(_LLMCoachDraft)
-            .with_config(tags=["groq"])
-        )
+    def structured(schema):
+        branches = [model.with_structured_output(schema).with_config(tags=[name])
+                    for name, model in models]
+        return branches[0].with_fallbacks(branches[1:]) if len(branches) > 1 else branches[0]
 
-    if primary is not None and fallback is not None:
-        return primary.with_fallbacks([fallback])
-    return primary or fallback
-
-
-def build_anonymized_prompt(autopsy: AutopsyResult) -> str:
-    """Build a strict PII-free prompt containing only metrics + verified candidate URLs."""
-    m = autopsy.metrics
-    accepted = [p for p in m.problem_breakdown if p.solved]
-    failed_attempted = [p for p in m.problem_breakdown if not p.solved and p.wrong_submissions > 0]
-    missed = [p for p in m.problem_breakdown if not p.solved and p.attempts == 0]
-    payload = {
-        "contest": {
-            "platform": m.platform_id,
-            "contest_id": m.contest_id,
-            "name": m.contest_name,
-            "user_rating": m.user_rating,
-            "solved_count": m.solved_count,
-            "total_problems": m.total_problems,
-            "attempted_count": m.attempted_count,
-            "solve_accuracy_pct": m.solve_accuracy_pct,
-            "wrong_submissions": m.wrong_submissions,
-            "time_to_first_ac_minutes": m.time_to_first_ac_minutes,
-            "last_ac_minutes": m.last_ac_minutes,
-            "contest_duration_minutes": m.contest_duration_minutes,
-            "total_penalty_minutes_lost": m.total_penalty_minutes_lost,
-            "performance_trend": m.performance_trend.model_dump(mode="json") if m.performance_trend else None,
-            "weakest_tags": m.weakest_tags,
-            "next_unsolved_upsolve_target": (
-                m.next_unsolved_upsolve_target.model_dump(mode="json")
-                if m.next_unsolved_upsolve_target is not None
-                else None
-            ),
-            "accepted_problems": [
-                {
-                    "index": p.index,
-                    "problem_id": p.problem_id,
-                    "rating": p.rating,
-                    "tags": p.tags,
-                    "wrong_submissions": p.wrong_submissions,
-                    "time_to_ac_minutes": p.time_to_ac_minutes,
-                }
-                for p in accepted
-            ],
-            "failed_attempted_problems": [
-                {
-                    "index": p.index,
-                    "problem_id": p.problem_id,
-                    "rating": p.rating,
-                    "tags": p.tags,
-                    "wrong_submissions": p.wrong_submissions,
-                    "penalty_minutes_lost": p.penalty_minutes_lost,
-                }
-                for p in failed_attempted
-            ],
-            "missed_problems": [
-                {
-                    "index": p.index,
-                    "problem_id": p.problem_id,
-                    "rating": p.rating,
-                    "tags": p.tags,
-                }
-                for p in missed
-            ],
-        },
-        "verified_candidates": [
-            {**c.model_dump(mode="json"), "picked_reason": autopsy.candidate_reasons.get(c.url, "")}
-            for c in autopsy.candidates
-        ],
-    }
-    return (
-        "You are a sharp, supportive ICPC/Grandmaster mentor reviewing a student's contest 1-on-1.\n"
-        "Speak in plain, concrete English—answer 'What actually swung this contest, and what should I do next?'\n"
-        "FORBIDDEN SLOP & JARGON:\n"
-        "- Never use filler phrases like 'great effort', 'consistency is key', 'unlock your potential', "
-        "'keep practicing', 'delve into', or vague steps like 'Day 3: Practice DP'.\n"
-        "- Never use clinical jargon like 'autopsy', 'matrix', or 'bleed'.\n"
-        "- Every sentence must cite at least one real contest fact from DATA (problem index, minute mark, "
-        "wrong-attempt count, previous-contest delta, exact topic, or exact rating range).\n"
-        "RULES:\n"
-        "1. Reference ONLY problem_id and url values that appear verbatim in verified_candidates "
-        "or next_unsolved_upsolve_target. Never invent any external URL.\n"
-        "2. Do not invent numbers—use only exact counts, times, and ratings present in DATA.\n"
-        "3. Provide:\n"
-        "   - headline: one crisp, human takeaway line citing the key contest swing.\n"
-        "   - rank_cost_analysis: 2 concrete sentences covering solve accuracy / pacing (First AC to Last AC) "
-        "and the exact bottleneck or previous-round shift.\n"
-        "   - Accuracy counts the first AC per problem divided by those ACs plus all judged failures before AC. "
-        "Never use solved problems divided by attempted problems. Do not infer rank loss or penalty minutes. "
-        "Leave the practice fields empty. The server builds them from the verified catalog.\n"
-        f"DATA:\n{json.dumps(payload)}"
-    )
+    return (structured(Decision), structured(Practice)) if models else None
 
 
 def _format_tag_name(tag: str) -> str:
@@ -251,13 +152,9 @@ def _deterministic_rank_cost(m: ContestAutopsyMetrics) -> str:
 
 
 def _build_deterministic_plan(m: ContestAutopsyMetrics, drills: List[RecommendedProblem]) -> List[str]:
-    target = m.next_unsolved_upsolve_target or _top_wrong_problem(m)
-    if target is None and m.problem_breakdown:
-        target = m.problem_breakdown[-1]
-    if target is None:
-        return []
-    task = f"{target.problem_id} ({target.name})"
-    focus = next((p for p in m.problem_breakdown if p.problem_id == target.problem_id), None)
+    target = m.next_unsolved_upsolve_target
+    task = f"{target.problem_id} ({target.name})" if target else "your contest solution"
+    focus = next((p for p in m.problem_breakdown if target and p.problem_id == target.problem_id), None)
     failure = next((v for v in (focus.verdicts if focus else []) if v not in ("AC", "OK")), "")
     diagnose = {
         "TIME_LIMIT_EXCEEDED": "Estimate the operation count at maximum input and remove the slowest loop.",
@@ -266,15 +163,15 @@ def _build_deterministic_plan(m: ContestAutopsyMetrics, drills: List[Recommended
         "WA": "Find the smallest counterexample by comparing with a brute-force solution.",
         "RUNTIME_ERROR": "Trace array bounds and empty inputs with a debugger.",
     }.get(failure, "Write the key invariant and test it on three boundary cases.")
-    action = "Upsolve" if m.next_unsolved_upsolve_target else "Rebuild"
+    action = "Upsolve" if target else "Review"
     steps = [
         f"{action} {task} in 40 minutes. If stuck, read one hint, then close it and finish independently.",
-        f"Test {target.problem_id} for 25 minutes. {diagnose}",
+        f"Test {task} for 25 minutes. {diagnose}",
     ]
     fallback = [
-        f"Run a 30-minute sprint on {target.problem_id} from a blank file. Compare with yesterday’s solution.",
-        f"Spend 25 minutes proving why {target.problem_id} works. Identify one input that breaks a simpler approach.",
-        f"Retest {target.problem_id} in 20 minutes. Check minimum, maximum and repeated inputs before submitting.",
+        f"Run a 30-minute sprint on {task} from a blank file. Compare with yesterday’s solution.",
+        f"Spend 25 minutes proving why {task} works. Identify one input that breaks a simpler approach.",
+        f"Retest {task} in 20 minutes. Check minimum, maximum and repeated inputs before submitting.",
     ]
     for i, minutes in enumerate((30, 40, 50)):
         if i >= len(drills):
@@ -292,7 +189,7 @@ def _build_deterministic_plan(m: ContestAutopsyMetrics, drills: List[Recommended
     return [f"Day {day}: {step}" for day, step in enumerate(steps, 1)]
 
 
-def build_deterministic_draft(autopsy: AutopsyResult) -> _LLMCoachDraft:
+def build_deterministic_draft(autopsy: AutopsyResult, *, stretch_first=False) -> _LLMCoachDraft:
     m = autopsy.metrics
 
     def practice(c: ProblemCandidate) -> RecommendedProblem:
@@ -302,37 +199,54 @@ def build_deterministic_draft(autopsy: AutopsyResult) -> _LLMCoachDraft:
     target = m.next_unsolved_upsolve_target
     drills = [practice(c) for c in autopsy.candidates if not target or c.problem_id != target.problem_id]
     drills.sort(key=lambda c: c.rating or 0)
+    if stretch_first and m.user_rating:
+        drills.sort(key=lambda c: (c.rating or 0) < m.user_rating + 100)
+    # Retest days are separate work. One AC should only close the original assignment.
+    day_tasks = [target.problem_id if target else None, None] + [c.problem_id for c in drills[:3]]
+    day_tasks.extend([None] * (7 - len(day_tasks)))
     return _LLMCoachDraft(
         headline=_deterministic_headline(m),
         rank_cost_analysis=_deterministic_rank_cost(m),
         immediate_upsolve=practice(target) if target else None,
         seven_day_micro_plan=_build_deterministic_plan(m, drills),
+        day_tasks=day_tasks,
         recommended_problems=drills,
     )
 
 
-def sanitize_llm_draft(draft: _LLMCoachDraft, autopsy: AutopsyResult) -> _LLMCoachDraft:
-    """Use AI for narrative only. Practice links, ordering and all seven days are server-owned."""
+def sanitize_llm_draft(state, autopsy, catalog, completed):
     clean = build_deterministic_draft(autopsy)
-    if draft.headline.strip():
-        clean.headline = draft.headline.strip()
-    if draft.rank_cost_analysis.strip():
-        clean.rank_cost_analysis = draft.rank_cost_analysis.strip()
+    choice = state["decision"]
+    clean.headline = choice.goal
+    clean.rank_cost_analysis = choice.reason
+    if choice.action == "ask":
+        clean.question = choice.question
+        return clean
+
+    practice = state["practice"]
+    picks = [p.id for p in practice.picks]
+    if len(set(picks)) != len(picks) or not set(picks) <= catalog.keys():
+        raise ValueError("Invalid picks")
+    tasks = {key: catalog[key] for key in picks}
+    if clean.immediate_upsolve and len(completed) < 7:
+        tasks["U"] = clean.immediate_upsolve
+    order = [day.task for day in practice.days if day.task is not None]
+    if sorted(order) != sorted(tasks) or [key for key in order if key != "U"] != picks:
+        raise ValueError("Schedule does not match assignments")
+    if any(practice.days[i].task is not None for i in completed):
+        raise ValueError("Cannot reassign completed days")
+    clean.recommended_problems = [
+        RecommendedProblem(**catalog[p.id].model_dump(exclude={"platform_id"}), reason=p.reason)
+        for p in practice.picks
+    ]
+    clean.seven_day_micro_plan = []
+    clean.day_tasks = []
+    for i, day in enumerate(practice.days):
+        task = tasks.get(day.task)
+        clean.day_tasks.append(task.problem_id if task else None)
+        label = f"{task.problem_id} ({task.name}) · " if task else ""
+        clean.seven_day_micro_plan.append(f"Day {i+1}: {label}{day.objective} Check: {day.check}")
     return clean
-
-
-def _coerce_draft(raw: Any) -> _LLMCoachDraft:
-    if isinstance(raw, _LLMCoachDraft):
-        return raw
-    if isinstance(raw, ContestCoachReport):
-        return _LLMCoachDraft(
-            headline=raw.headline,
-            rank_cost_analysis=raw.rank_cost_analysis,
-            immediate_upsolve=raw.immediate_upsolve,
-            seven_day_micro_plan=list(raw.seven_day_micro_plan),
-            recommended_problems=list(raw.recommended_problems),
-        )
-    return _LLMCoachDraft.model_validate(raw)
 
 
 async def _load_cached_report(
@@ -395,18 +309,105 @@ async def _save_report(
         await sess.commit()
 
 
-async def _generate_draft(llm: Optional[Runnable[Any, Any]], autopsy: AutopsyResult) -> Tuple[_LLMCoachDraft, CoachProvider]:
+async def _generate_draft(llm, autopsy, facts, completed):
+    guidance = facts.get("progress", {}).get("guidance", "")
+    rules = build_deterministic_draft(autopsy, stretch_first=guidance.startswith("Consider a stretch"))
     if llm is None:
-        return build_deterministic_draft(autopsy), "deterministic"
-    prompt = build_anonymized_prompt(autopsy)
+        return rules, "deterministic"
     spy = _ProviderSpyCallback()
+    catalog = {f"P{i+1}": c for i, c in enumerate(autopsy.eligible)}
     try:
-        raw = await llm.ainvoke(prompt, config={"callbacks": [spy]})
-        provider: CoachProvider = spy.provider if spy.provider in ("gemini", "groq") else "gemini"  # type: ignore[assignment]
-        return _coerce_draft(raw), provider
+        if isinstance(llm, tuple):
+            # Leave time for the web client to receive the fallback if both providers stall.
+            async with asyncio.timeout(42):
+                state = await coaching_graph.ainvoke(dict(
+                    facts=facts, models=llm, callbacks=[spy],
+                    catalog={k: dict(rating=c.rating, tags=c.tags) for k, c in catalog.items()}))
+            draft = sanitize_llm_draft(state, autopsy, catalog, completed)
+        else:
+            # Older injected narrative-only providers cannot assign problems.
+            raw = await llm.ainvoke(build_anonymized_prompt(facts), config={"callbacks": [spy]})
+            legacy = _LLMCoachDraft.model_validate(raw)
+            draft = rules.model_copy(update=dict(headline=legacy.headline, rank_cost_analysis=legacy.rank_cost_analysis))
+        return draft, spy.provider or "gemini"
     except Exception:
-        log.warning("AI service unavailable. Returning calculated feedback.")
-        return build_deterministic_draft(autopsy), "deterministic"
+        log.warning("AI service unavailable or plan invalid. Returning calculated feedback.")
+        return rules, "deterministic"
+
+
+def progress_summary(autopsy, assigned, previous, completed, task_id):
+    attempts = {key: [] for key in assigned}
+    for sub in sorted(autopsy.submissions, key=lambda s: s.timestamp_sec):
+        if sub.problem_id not in assigned or sub.timestamp_sec < assigned[sub.problem_id] or not _judged(sub):
+            continue
+        rows = attempts[sub.problem_id]
+        if not rows or not rows[-1].is_ac:
+            rows.append(sub)
+    solved = {key for key, rows in attempts.items() if rows and rows[-1].is_ac}
+    completed.update(i for i, key in enumerate(previous.day_tasks) if key in solved)
+    manually_done = {previous.day_tasks[i] for i in completed}
+    untouched = sum(not rows and pid not in manually_done for pid, rows in attempts.items())
+    timeouts = sum(s.verdict in ("TLE", "TIME_LIMIT_EXCEEDED") for rows in attempts.values() for s in rows)
+    first = sum(len(attempts[k]) == 1 for k in solved)
+    guidance = ""
+    if timeouts >= 2:
+        guidance = "Check complexity. How many operations run at the maximum input size?"
+    elif untouched >= 3:
+        guidance = "What got in the way of starting the assigned tasks?"
+    elif first >= 2 and first == len(solved) and all(len(rows) <= 1 for rows in attempts.values()):
+        guidance = "Consider a stretch task on a missed topic after first-try solves."
+    referenced = next((p for p in [previous.immediate_upsolve, *previous.recommended_problems,
+                       *previous.stretch_problems] if p and p.problem_id == task_id), None)
+    return dict(untouched=untouched, timeouts=timeouts, first_try=first, solved=len(solved),
+                completed_days=[i+1 for i in sorted(completed)], guidance=guidance,
+                referenced=dict(tags=referenced.tags, rating=referenced.rating) if referenced else None)
+
+
+def preserve_progress(report, previous, completed, pause):
+    """Leave finished days in place and fit new work into the remaining slots."""
+    report.completed_days = sorted(completed)
+    if pause:
+        report.seven_day_micro_plan = previous.seven_day_micro_plan.copy()
+        report.day_tasks = previous.day_tasks.copy()
+        finished = {previous.day_tasks[i] for i in completed}
+        report.recommended_problems = [p for p in previous.recommended_problems if p.problem_id not in finished]
+        report.stretch_problems = [p for p in previous.stretch_problems if p.problem_id not in finished]
+    elif completed and (report.provider == "deterministic" or report.coach_question):
+        # The rules build a full week. Move new assignments past occupied slots.
+        steps = iter(zip(report.seven_day_micro_plan.copy(), report.day_tasks.copy()))
+        for i in range(7):
+            if i not in completed:
+                text, report.day_tasks[i] = next(steps)
+                report.seven_day_micro_plan[i] = f"Day {i+1}: " + text.partition(": ")[2]
+    for i in completed:
+        report.seven_day_micro_plan[i] = previous.seven_day_micro_plan[i]
+        report.day_tasks[i] = previous.day_tasks[i]
+    if len(completed) == 7:
+        report.headline = "All seven days complete"
+        report.coach_question = None
+        report.immediate_upsolve = None
+        report.recommended_problems = []
+        report.stretch_problems = []
+
+
+async def save_assignment(db, key, report, prior, assigned):
+    now = int(utcnow().timestamp())
+    active = {pid: assigned.get(pid, now) for i, pid in enumerate(report.day_tasks)
+              if pid and i not in report.completed_days}
+    async with db.session() as session:
+        row = await session.get(CoachingPlan, key)
+        if (row.revision if row else None) != (prior.revision if prior else None):
+            raise BadRequestError("Plan changed. Open this review again.")
+        if not row:
+            row = CoachingPlan(account_id=key[0], platform=key[1], handle=key[2], contest=key[3])
+            session.add(row)
+        report.plan_revision = (row.revision or 0) + 1
+        row.report_json = report.model_dump_json(by_alias=True)
+        row.assigned_json = json.dumps(active)
+        try:
+            await session.commit()
+        except (IntegrityError, StaleDataError):
+            raise BadRequestError("Plan changed. Open this review again.") from None
 
 
 class CoachService:
@@ -415,7 +416,7 @@ class CoachService:
         *,
         analytics: AnalyticsService,
         db: Database,
-        llm: Optional[Runnable[Any, Any]] = None,
+        llm: tuple | Runnable | None = None,
         daily_ai_limit: int = 100,
     ):
         self._analytics = analytics
@@ -455,6 +456,12 @@ class CoachService:
         contest_id: str,
         account_id: Optional[str] = None,
         force_regenerate: bool = False,
+        reflection: str | None = None,
+        task_id: str | None = None,
+        plan_revision: int | None = None,
+        cache_only: bool = False,
+        review_progress: bool = False,
+        completed_days: list[int] | None = None,
     ) -> ContestCoachReport:
         clean_handle = handle.strip()
         clean_cid = contest_id.strip()
@@ -462,25 +469,68 @@ class CoachService:
         if platform_id == "leetcode":
             result = await self._analytics.leetcode_result(clean_handle, clean_cid)
             return ContestCoachReport(
-                platform_id=platform_id, handle=clean_handle, contest_id=clean_cid, analysis_version=3,
+                platform_id=platform_id, handle=clean_handle, contest_id=clean_cid, analysis_version=4,
                 headline=result.event, contest_result=result,
                 rank_cost_analysis="Deeper AI analysis is unavailable for LeetCode. Only contest history is verified.",
                 metrics=ContestAutopsyMetrics(platform_id=platform_id, handle=clean_handle,
                                               contest_id=clean_cid, contest_name=result.event),
             )
 
-        if account_id and not force_regenerate:
+        personal = reflection is not None or review_progress
+        key = (account_id, platform_id, clean_handle.lower(), clean_cid)
+        prior = previous = None
+        assigned = {}
+        completed = set()
+        if account_id:
+            async with self._db.session() as session:
+                prior = await session.get(CoachingPlan, key)
+            if prior:
+                previous = ContestCoachReport.model_validate_json(prior.report_json)
+        if cache_only and (personal or force_regenerate):
+            raise BadRequestError("Open the saved plan before changing it.")
+        if personal:
+            if not account_id:
+                raise UnauthorizedError("Sign in to adapt your plan.")
+            if not previous or plan_revision != prior.revision or force_regenerate:
+                raise BadRequestError("Plan changed. Open this review again.")
+            assigned = json.loads(prior.assigned_json)
+            completed = set(previous.completed_days) | set(completed_days or [])
+            if any(i < 0 or i >= len(previous.day_tasks) for i in completed):
+                raise BadRequestError("Invalid practice day.")
+            if task_id and not any(pid == task_id and i not in completed
+                                   for i, pid in enumerate(previous.day_tasks)):
+                raise BadRequestError("Choose an active task in this plan.")
+            if reflection is not None and not reflection.strip():
+                raise BadRequestError("Describe what happened first.")
+        elif task_id or completed_days or plan_revision:
+            raise BadRequestError("Task feedback requires a personal review.")
+        elif account_id and not force_regenerate:
             cached = await _load_cached_report(self._db, platform_id, clean_handle, clean_cid)
-            if cached is not None and getattr(cached, "analysis_version", 1) >= 3:
+            if cached and cached.analysis_version >= 4:
+                if previous and previous.analysis_version >= 4:
+                    return previous.model_copy(update={"cached": True})
+                await save_assignment(self._db, key, cached, prior, {})
                 return cached
 
+        if cache_only:
+            raise BadRequestError("No saved plan found. Analyze the contest to create one.")
         autopsy = await self._analytics.build_autopsy(platform_id, clean_handle, clean_cid)
-        # Flutter has no account login. Its public report never uses paid AI or the AI cache.
+        progress = progress_summary(autopsy, assigned, previous, completed, task_id) if personal else None
+        if completed:
+            finished = {previous.day_tasks[i] for i in completed}
+            autopsy.eligible = [p for p in autopsy.eligible if p.problem_id not in finished]
+            autopsy.candidates = [p for p in autopsy.candidates if p.problem_id not in finished]
+            target = autopsy.metrics.next_unsolved_upsolve_target
+            if target and target.problem_id in finished:
+                autopsy.metrics.next_unsolved_upsolve_target = None
+        facts = contest_facts(autopsy, reflection, task_id, progress)
         llm = self._llm if account_id else None
-        if llm is not None and account_id:
+        pause = progress and not reflection and progress["guidance"].endswith("?")
+        if llm is not None and not pause and len(completed) < 7:
             await self._reserve_review(account_id)
-        draft, provider = await _generate_draft(llm, autopsy)
-        clean_draft = sanitize_llm_draft(draft, autopsy)
+        else:
+            llm = None
+        clean_draft, provider = await _generate_draft(llm, autopsy, facts, completed)
 
         m = autopsy.metrics
         missed = {tag.lower() for p in m.problem_breakdown if not p.solved for tag in p.tags if not tag.startswith("*")}
@@ -491,7 +541,9 @@ class CoachService:
             platform_id=platform_id,
             handle=clean_handle,
             contest_id=clean_cid,
-            analysis_version=3,
+            analysis_version=4,
+            coach_question=clean_draft.question,
+            day_tasks=clean_draft.day_tasks,
             headline=clean_draft.headline,
             rank_cost_analysis=clean_draft.rank_cost_analysis,
             immediate_upsolve=clean_draft.immediate_upsolve,
@@ -503,6 +555,15 @@ class CoachService:
             cached=False,
             created_at=utcnow(),
         )
-        if account_id:
+        if personal:
+            report.progress_note = f"{progress['solved']} accepted since assignment · {progress['untouched']} untouched"
+            if pause:
+                report.coach_question = progress["guidance"]
+            elif progress["guidance"] and not reflection:
+                report.progress_note += " · " + progress["guidance"]
+            preserve_progress(report, previous, completed, pause)
+        elif account_id:
             await _save_report(self._db, report)
+        if account_id:
+            await save_assignment(self._db, key, report, prior, assigned)
         return report

@@ -21,4 +21,10 @@ async def contest_review(
         contest_id=body.contest_id,
         account_id=account_id,
         force_regenerate=body.force_regenerate,
+        reflection=body.reflection,
+        task_id=body.task_id,
+        plan_revision=body.plan_revision,
+        cache_only=body.cache_only,
+        review_progress=body.review_progress,
+        completed_days=body.completed_days,
     )

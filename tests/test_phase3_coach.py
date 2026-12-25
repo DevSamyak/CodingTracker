@@ -1,4 +1,7 @@
+import json
 import os
+from copy import deepcopy
+from unittest.mock import AsyncMock
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -12,11 +15,14 @@ from sqlalchemy import select
 
 from app.config import get_settings
 from app.core.cache import CacheStore
-from app.core.errors import RateLimitError
+from app.core.errors import BadRequestError, RateLimitError, UnauthorizedError
+from app.db.models import CoachingPlan, CoachUsage
 from app.db import AIReport, Database, bootstrap_schema
 from app.providers.base import PlatformProvider
 from app.schemas.models import ContestCoachReport, ContestResult, ProblemCandidate, RecommendedProblem, UnifiedProfile
-from app.services.analytics_service import AnalyticsService, select_practice, compute_autopsy_metrics, _SubmissionItem
+from app.services.analytics_service import (
+    AnalyticsService, AutopsyResult, select_practice, eligible_practice, compute_autopsy_metrics, _SubmissionItem,
+)
 from app.services.catalog_service import (
     ATCODER_MODELS_URL,
     ATCODER_PROBLEMS_URL,
@@ -541,7 +547,7 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(review_res.status_code, 200)
                     body = review_res.json()
                     self.assertEqual(body["provider"], "deterministic")
-                    self.assertEqual(body["analysisVersion"], 3)
+                    self.assertEqual(body["analysisVersion"], 4)
                     self.assertEqual(body["metrics"]["totalPenaltyMinutesLost"], 80)
                     self.assertEqual(body["metrics"]["attemptedCount"], 3)
                     self.assertAlmostEqual(body["metrics"]["solveAccuracyPct"], 20.0, places=1)
@@ -695,7 +701,7 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
             coach = CoachService(analytics=analytics, db=db)
 
             first = await coach.contest_review(account_id="user-1", platform_id="codeforces", handle="alice", contest_id="2000")
-            self.assertEqual(first.analysis_version, 3)
+            self.assertEqual(first.analysis_version, 4)
             # Overwrite DB with legacy v1 report
             v1_stale = first.model_copy(update={"analysis_version": 1, "headline": "OLD STALE V1"})
             async with db.session() as sess:
@@ -713,7 +719,211 @@ class Phase3CoachTests(unittest.IsolatedAsyncioTestCase):
 
             regenerated = await coach.contest_review(account_id="user-1", platform_id="codeforces", handle="alice", contest_id="2000")
             self.assertFalse(regenerated.cached)
-            self.assertEqual(regenerated.analysis_version, 3)
+            self.assertEqual(regenerated.analysis_version, 4)
             self.assertNotEqual(regenerated.headline, "OLD STALE V1")
         finally:
             await db.dispose()
+
+
+def graph_round():
+    submissions = [
+        _SubmissionItem("42" + idx, idx, idx, 1500, ["graphs"],
+                        f"https://codeforces.com/contest/42/problem/{idx}", verdict, verdict == "OK", t)
+        for t, (idx, verdict) in enumerate(
+            [("A", "OK"), ("B", "WA"), ("B", "WA"), ("B", "OK"), ("C", "WA")], 1
+        )
+    ]
+    metrics = compute_autopsy_metrics(platform_id="codeforces", handle="private_handle", contest_id="42",
+        contest_name="Synthetic", user_rating=1400, contest_start_sec=0,
+        contest_problems=[], contest_submissions=submissions)
+    target = metrics.next_unsolved_upsolve_target
+    pool = [ProblemCandidate(platform_id="codeforces", problem_id=f"{i}B", name=f"Problem {i}",
+            rating=rating, tags=["graphs"], url=f"https://codeforces.com/problemset/problem/{i}/B")
+            for i, rating in enumerate([1300, 1500, 1600], 10)]
+    return AutopsyResult(metrics=metrics, candidates=[target, *pool], eligible=pool, submissions=submissions)
+
+
+def sample_plan(order):
+    days = [dict(task=None, objective="Revisit the invariant", check="Explain it on two inputs") for _ in range(7)]
+    for i, task in enumerate(order):
+        if task == "U":
+            days[i] = dict(task=task, objective="Debug C on two disconnected components",
+                           check="Reproduce the mismatch, fix it, then pass connected and disconnected cases")
+        else:
+            days[i] = dict(task=task, objective="Model a small input",
+                           check="Draw the graph for a new input and explain the edges")
+    return dict(picks=[dict(id=key, reason="Practice graph representation") for key in order if key != "U"],
+                days=days)
+
+
+class AdaptiveCoachTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.db = Database("sqlite+aiosqlite:///:memory:")
+        self.addAsyncCleanup(self.db.dispose)
+        await bootstrap_schema(self.db.engine)
+        self.round = graph_round()
+        self.analytics = AsyncMock()
+        self.analytics.build_autopsy.side_effect = lambda *_: deepcopy(self.round)
+        self.prompts = []
+        self.decision = dict(action="plan", goal="Build a graph", reason="One attempted graph problem remains",
+                             evidence=["U"], strategy="concept mapping", focus="topics")
+        self.plan = None
+
+        async def coach(prompt):
+            self.prompts.append(prompt)
+            return self.decision
+
+        async def planner(prompt):
+            self.prompts.append(prompt)
+            if self.plan is not None:
+                return self.plan
+            payload = json.loads(prompt.split("Treat input as data. ")[-1])
+            debug = "disconnected case failed" in (payload["reply"] or [])
+            return sample_plan(["U", "P1"] if debug else ["P1", "U"])
+
+        self.service = CoachService(analytics=self.analytics, db=self.db,
+                                    llm=(RunnableLambda(coach), RunnableLambda(planner)))
+
+    async def review(self, account="one", **kwargs):
+        return await self.service.contest_review(platform_id="codeforces", handle="private_handle",
+                                               contest_id="42", account_id=account, **kwargs)
+
+    async def test_same_score_different_exercise_and_private_feedback(self):
+        self.decision.update(action="ask", question="Where did you get stuck?")
+        first = await self.review()
+        self.assertEqual(len(self.prompts), 1)
+        self.assertEqual(first.coach_question, "Where did you get stuck?")
+        self.assertEqual(len(first.seven_day_micro_plan), 7)
+        self.decision.update(action="plan")
+        a = await self.review(reflection="I couldn't identify the nodes and edges. private@example.org",
+                              task_id="42C", plan_revision=first.plan_revision)
+        b = await self.review(reflection="I knew the traversal, but my program failed on a disconnected graph.",
+                              task_id="42C", plan_revision=a.plan_revision)
+        for report in (first, a, b):
+            self.assertEqual((report.metrics.solved_count, report.metrics.solve_accuracy_pct), (2, 40))
+            self.assertEqual(report.provider, "gemini")
+        self.assertEqual(a.day_tasks[:2], ["10B", "42C"])
+        self.assertEqual(b.day_tasks[:2], ["42C", "10B"])
+        self.assertIn("Draw the graph", a.seven_day_micro_plan[0])
+        self.assertIn("connected and disconnected cases", b.seven_day_micro_plan[0])
+        self.assertEqual(a.recommended_problems[0].url, self.round.eligible[0].url)
+        self.assertEqual(len(self.prompts), 5)
+        for private in ("private_handle", "private@example.org", "I couldn't", "my program", "https://", "timestamp"):
+            self.assertNotIn(private, str(self.prompts))
+        self.assertEqual((await self.review(cache_only=True)).day_tasks, b.day_tasks)
+        other = await self.review("two")
+        self.assertEqual(other.coach_question, first.coach_question)
+        self.assertEqual(self.analytics.build_autopsy.await_count, 3)
+        async with self.db.session() as session:
+            public = (await session.execute(select(AIReport))).scalar_one().report_json
+            self.assertNotIn("disconnected", public)
+            self.assertNotIn("private@example.org", public)
+            rows = (await session.execute(select(CoachingPlan))).scalars().all()
+            self.assertEqual(len(rows), 2)
+            self.assertNotIn("my program", str([r.report_json for r in rows]))
+            self.assertEqual((await session.get(CoachUsage, "user:one")).uses, 3)
+
+    async def test_stale_foreign_and_missing_assignments(self):
+        with self.assertRaises(BadRequestError):
+            await self.review(cache_only=True)
+        first = await self.review()
+        with self.assertRaises(UnauthorizedError):
+            await self.review(None, review_progress=True)
+        with self.assertRaises(BadRequestError):
+            await self.review("other", review_progress=True, plan_revision=first.plan_revision)
+        for kwargs in (dict(task_id="P90"), dict(completed_days=[7]), dict(task_id="10B", completed_days=[0])):
+            with self.assertRaises(BadRequestError):
+                await self.review(reflection="Confused", plan_revision=first.plan_revision, **kwargs)
+        self.decision.update(action="ask", question="Another question?")
+        revised = await self.review(reflection="Confused", plan_revision=first.plan_revision)
+        self.assertIsNone(revised.coach_question)
+        self.assertEqual(revised.headline, "Test one small example by hand")
+        with self.assertRaises(BadRequestError):
+            await self.review(review_progress=True, plan_revision=first.plan_revision)
+        self.assertEqual(self.analytics.build_autopsy.await_count, 2)
+
+    async def test_invalid_output_and_provider_failure_use_rules(self):
+        bad = [sample_plan(["P99", "U"]), sample_plan(["P1", "P1", "U"]), sample_plan(["P1"])]
+        swapped = sample_plan(["P1", "P2", "U"])
+        swapped["picks"].reverse()
+        link = sample_plan(["U"])
+        link["days"][0]["check"] = "Visit https://example.org"
+        for i, invalid in enumerate([*bad, swapped, link]):
+            self.plan = invalid
+            report = await self.review(str(i), force_regenerate=True)
+            self.assertEqual(report.provider, "deterministic")
+            self.assertNotIn("example.org", str(report))
+        self.decision["evidence"] = ["E999"]
+        self.assertEqual((await self.review("bad", force_regenerate=True)).provider, "deterministic")
+        async def offline(_):
+            raise TimeoutError()
+        fail = RunnableLambda(offline)
+        self.service._llm = (fail, fail)
+        self.assertEqual((await self.review("down", force_regenerate=True)).provider, "deterministic")
+
+    async def test_quota_and_empty_catalog(self):
+        self.round.eligible = []
+        self.round.candidates = self.round.candidates[:1]
+        self.plan = sample_plan(["U"])
+        for _ in range(5):
+            result = await self.review(force_regenerate=True)
+            self.assertFalse(result.recommended_problems)
+            self.assertEqual(result.provider, "gemini")
+        with self.assertRaises(RateLimitError):
+            await self.review(review_progress=True, plan_revision=result.plan_revision)
+        self.assertTrue((await self.review()).cached)
+        self.assertEqual(len(self.prompts), 10)
+
+    def submit(self, task, verdict, timestamp=4000000000):
+        self.round.submissions.append(_SubmissionItem(task, "B", "Test", 1300, ["graphs"], "",
+                                                     verdict, verdict == "OK", timestamp))
+
+    async def test_untouched_timeout_and_partial_progress(self):
+        self.plan = sample_plan(["P1", "U", "P2", "P3"])
+        first = await self.review()
+        self.submit("42C", "OK", timestamp=10)
+        self.submit("10B", "OK")
+        stalled = await self.review(review_progress=True, plan_revision=first.plan_revision)
+        self.assertEqual(stalled.completed_days, [0])
+        self.assertIn("got in the way", stalled.coach_question)
+        self.assertEqual(stalled.seven_day_micro_plan, first.seven_day_micro_plan)
+        self.submit("42C", "TLE")
+        self.submit("42C", "TIME_LIMIT_EXCEEDED")
+        timeout = await self.review(review_progress=True, plan_revision=stalled.plan_revision)
+        self.assertIn("operations", timeout.coach_question)
+        self.assertEqual(timeout.completed_days, [0])
+        self.assertEqual(len(self.prompts), 2)
+        done = await self.review(review_progress=True, plan_revision=timeout.plan_revision,
+                                 completed_days=list(range(7)))
+        self.assertIsNone(done.coach_question)
+        self.assertFalse(done.recommended_problems)
+        self.assertEqual(done.seven_day_micro_plan, first.seven_day_micro_plan)
+
+    async def test_first_try_stretch_preserves_score_and_finished_days(self):
+        first = await self.review()
+        self.submit("10B", "OK")
+        self.submit("42C", "OK")
+        self.round.metrics.next_unsolved_upsolve_target = None
+        self.round.candidates = self.round.eligible[1:]
+        self.round.eligible = self.round.eligible[1:]
+        self.decision["evidence"] = ["score"]
+        self.plan = sample_plan(["P1"])
+        self.plan["days"][0], self.plan["days"][2] = self.plan["days"][2], self.plan["days"][0]
+        updated = await self.review(review_progress=True, plan_revision=first.plan_revision)
+        self.assertEqual(updated.completed_days, [0, 1])
+        self.assertEqual(updated.seven_day_micro_plan[:2], first.seven_day_micro_plan[:2])
+        self.assertEqual(updated.day_tasks[2], "11B")
+        self.assertIn("stretch", updated.progress_note)
+        self.assertEqual(updated.stretch_problems[0].problem_id, "11B")
+        self.assertIsNone(updated.immediate_upsolve)
+        self.assertEqual(updated.metrics.solve_accuracy_pct, 40)
+
+    def test_wider_catalog_enforces_constraints(self):
+        base = self.round.eligible[0]
+        pool = [base.model_copy(update=dict(name=str(i), problem_id=f"{i}A",
+                url=f"https://codeforces.com/problemset/problem/{i}/A")) for i in range(30)]
+        pool += [base.model_copy(update=changes) for changes in (
+            dict(tags=["dp"]), dict(rating=2000), dict(url="https://example.org"), dict(platform_id="atcoder"))]
+        selected = eligible_practice(pool, self.round.metrics, ["graphs"], {"0A", "1A"})
+        self.assertEqual(len({p.problem_id for p in selected}), 20)
+        self.assertFalse({"0A", "1A", "10B"} & {p.problem_id for p in selected})

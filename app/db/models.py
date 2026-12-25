@@ -89,3 +89,17 @@ class CoachUsage(Base):
     scope: Mapped[str] = mapped_column(String(64), primary_key=True)
     day: Mapped[str] = mapped_column(String(10))
     uses: Mapped[int] = mapped_column(Integer)
+
+
+class CoachingPlan(Base):
+    """Only the current assignment for this account and contest."""
+    __tablename__ = "coaching_plans"
+
+    account_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    platform: Mapped[str] = mapped_column(String(32), primary_key=True)
+    handle: Mapped[str] = mapped_column(String(64), primary_key=True)
+    contest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    report_json: Mapped[str] = mapped_column(Text)
+    assigned_json: Mapped[str] = mapped_column(Text)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    __mapper_args__ = {"version_id_col": revision}

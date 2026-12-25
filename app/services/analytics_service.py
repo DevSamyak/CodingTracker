@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from time import monotonic
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -81,6 +82,8 @@ class AutopsyResult:
     metrics: ContestAutopsyMetrics
     candidates: List[ProblemCandidate] = field(default_factory=list)
     candidate_reasons: Dict[str, str] = field(default_factory=dict)
+    eligible: List[ProblemCandidate] = field(default_factory=list)
+    submissions: List[_SubmissionItem] = field(default_factory=list)
 
 
 def _format_topic_label(tag: str) -> str:
@@ -506,28 +509,37 @@ def _build_candidate_reason(
 
 def select_practice(pool: List[ProblemCandidate], metrics: ContestAutopsyMetrics,
                     missed_tags: List[str], excluded: Set[str]) -> List[ProblemCandidate]:
-    """Reserve space for both consolidation and harder same-topic drills."""
+    return eligible_practice(pool, metrics, missed_tags, excluded, limit=6)
+
+
+def eligible_practice(pool, metrics, missed_tags, excluded, limit=20):
+    """Keep both rating bands represented before the planner chooses its subset."""
     base = metrics.user_rating
     lo, hi = (base - 100, base + 200) if base else (800, 1100)
-    prefix = ("https://codeforces.com/problemset/problem/" if metrics.platform_id == "codeforces"
-              else "https://atcoder.jp/contests/")
+    pattern = (r"https://codeforces[.]com/problemset/problem/[0-9]+/[A-Za-z0-9]+"
+               if metrics.platform_id == "codeforces"
+               else r"https://atcoder[.]jp/contests/[a-zA-Z0-9_-]+/tasks/[a-zA-Z0-9_-]+")
     topics = [t.lower() for t in (missed_tags or metrics.weakest_tags[:3]) if not t.startswith("*")]
     groups = [[], []]
     for c in pool:
         if c.platform_id != metrics.platform_id or c.problem_id in excluded or c.rating is None or not lo <= c.rating <= hi:
             continue
-        if not c.url.startswith(prefix):
+        if not re.fullmatch(pattern, c.url):
             continue
         tags = {t.lower() for t in c.tags}
         matches = [i for i, tag in enumerate(topics) if tag in tags]
         if (topics and not matches) or "*special" in tags or (missed_tags and not topics):
             continue
         stretch = bool(base and missed_tags and matches and c.rating >= base + 100)
-        groups[stretch].append((min(matches, default=0), -len(matches), abs(c.rating - base), c.problem_id, c))
+        groups[stretch].append((min(matches, default=0), -len(matches), abs(c.rating - (base or 900)), c.problem_id, c))
 
     selected = []
     seen = set()
-    for group in groups:
+    ids = set()
+    for index, group in enumerate(groups):
+        cap = limit - len(selected) if index else max(limit // 2, limit - len(groups[1]))
+        if limit == 6:
+            cap = 3
         # Cover different missed topics and rating steps before repeating a pairing.
         start = len(selected)
         used = set()
@@ -535,12 +547,15 @@ def select_practice(pool: List[ProblemCandidate], metrics: ContestAutopsyMetrics
         for repeat in (False, True):
             for topic, _, _, _, c in ranked:
                 key = (topic, c.rating)
-                if len(selected) - start >= 3 or c.name.casefold() in seen or (key in used and not repeat):
+                if len(selected) - start >= cap:
+                    break
+                if c.problem_id in ids or c.name.casefold() in seen or (key in used and not repeat):
                     continue
                 selected.append(c)
+                ids.add(c.problem_id)
                 seen.add(c.name.casefold())
                 used.add(key)
-                if len(selected) >= 6:
+                if len(selected) >= limit:
                     return selected
     return selected
 
@@ -682,8 +697,9 @@ class AnalyticsService:
             rating=next_up.rating, tags=next_up.tags, url=next_up.url,
         ) if next_up else None
         excluded = solved_ids | {p.problem_id for p in metrics.problem_breakdown}
-        chosen = select_practice(await self._catalog(platform_id, user_rating), metrics,
-                                 contest_weak_tags, excluded)
+        pool = await self._catalog(platform_id, user_rating)
+        chosen = select_practice(pool, metrics, contest_weak_tags, excluded)
+        eligible = eligible_practice(pool, metrics, contest_weak_tags, excluded)
         if metrics.next_unsolved_upsolve_target:
             chosen.insert(0, metrics.next_unsolved_upsolve_target)
 
@@ -697,7 +713,8 @@ class AnalyticsService:
                 failed_or_unsolved=failed_or_unsolved,
             )
 
-        return AutopsyResult(metrics=metrics, candidates=chosen, candidate_reasons=reasons)
+        return AutopsyResult(metrics=metrics, candidates=chosen, candidate_reasons=reasons,
+                             eligible=eligible, submissions=all_subs)
 
     async def _fetch_codeforces(
         self, handle: str, contest_id: str, solved_ids: Set[str]

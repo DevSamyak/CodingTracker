@@ -234,6 +234,12 @@ class CoachContestReviewRequest(CamelModel):
     handle: str = Field(min_length=1, max_length=64)
     contest_id: str = Field(min_length=1, max_length=64)
     force_regenerate: bool = False
+    reflection: Optional[str] = Field(default=None, min_length=1, max_length=400)
+    task_id: Optional[str] = Field(default=None, max_length=64)
+    plan_revision: Optional[int] = Field(default=None, ge=1)
+    cache_only: bool = False
+    review_progress: bool = False
+    completed_days: List[int] = Field(default_factory=list, max_length=7)
 
 
 class ContestCoachReport(CamelModel):
@@ -241,6 +247,11 @@ class ContestCoachReport(CamelModel):
     handle: str
     contest_id: str
     analysis_version: int = 1
+    coach_question: Optional[str] = None
+    plan_revision: Optional[int] = None
+    day_tasks: List[Optional[str]] = Field(default_factory=list)
+    completed_days: List[int] = Field(default_factory=list)
+    progress_note: str = ""
     contest_result: Optional[ContestResult] = None
     stretch_problems: List[RecommendedProblem] = Field(default_factory=list)
     headline: str
