@@ -1,4 +1,5 @@
 let historyTimer
+const reviewVersion = 4
 function clearReview() {
   state.reviewId++
   state.review = null
@@ -43,7 +44,13 @@ function latestReport(platform) {
     )[0]
 }
 function rememberReport(key) {
-  state.data.reports[key] = { ...state.review, viewedAt: Date.now() }
+  const { platformId, handle, contestId, requestedKey, manual, analysisVersion } = state.review
+  // Only keep a bookmark on this device. Private plans belong to the signed-in account.
+  const entry = platformId === 'leetcode' ? state.review : {
+    platformId, handle, contestId, requestedKey, manual, analysisVersion,
+    headline: state.review.metrics?.contestName || 'Open saved review',
+  }
+  state.data.reports[key] = { ...entry, viewedAt: Date.now() }
   saveState()
 }
 function openLatest(platform) {
@@ -54,11 +61,14 @@ function openLatest(platform) {
     state.coach.handle = report.handle
     state.coach.key = report.requestedKey || report.contestId
     state.coach.manual = !!report.manual
-    if (report.analysisVersion >= 3 || platform === 'leetcode')
+    if (platform === 'leetcode')
       state.review = { ...report, cached: true }
-    else state.reviewError = 'Analyze this contest again to update the saved report.'
+    else if (report.analysisVersion < reviewVersion)
+      state.reviewError = 'Analyze this contest again to update the saved report.'
   }
   navigate('Analysis')
+  if (platform !== 'leetcode' && report?.analysisVersion >= reviewVersion)
+    runReview(false, { cacheOnly: true })
 }
 function toggleCustom() {
   clearReview()
@@ -106,7 +116,7 @@ function analysis() {
  <div class="between wrap">${tabs(coachIds, c.platform, 'coachPlatform')}<button class="small" data-action="custom">${c.manual ? 'Past contests' : 'Custom ID'}</button></div>
  ${c.platform === 'leetcode' ? '<p class="notice">Deeper AI analysis is unavailable for LeetCode. Only rank and rating history can be verified.</p>' : ''}
  <div class="split"><label>Handle<input id="coach-handle" maxlength="64" value="${esc(c.handle)}" placeholder="Your public handle"></label><div id="picker">${picker()}</div></div>
- <div class="between wrap"><small>${c.platform === 'leetcode' ? 'History only' : 'Cached reviews are unlimited.'}</small><button class="primary" data-action="analyze" ${state.reviewLoading ? 'disabled' : ''}>${icon('auto_awesome')} ${c.platform === 'leetcode' ? 'View result' : 'Analyze contest'}</button></div></section>
+ <div class="between wrap"><small>${c.platform === 'leetcode' ? 'History only' : 'Cached reviews are free. Each fresh AI review uses 1 of 5 daily reviews.'}</small><button class="primary" data-action="analyze" ${state.reviewLoading ? 'disabled' : ''}>${icon('auto_awesome')} ${c.platform === 'leetcode' ? 'View result' : 'Analyze contest'}</button></div></section>
  <div class="stack" id="output">${reviewOutput()}</div>`
 }
 const reviewSteps = ['Fetching submissions…', 'Computing contest metrics…', 'Generating mentor plan…']
@@ -164,16 +174,17 @@ function reportKey() {
   const c = state.coach
   return JSON.stringify([c.platform, c.handle, c.key])
 }
-async function runReview(force = false) {
+async function runReview(force = false, feedback = {}) {
   if (state.reviewLoading) return
   const { handle, platform, manual, key } = state.coach
   if (!validHandle(handle)) return toast('Enter a valid handle first.')
   if (!key) return toast(manual ? 'Enter a contest ID.' : 'Select a past contest first.')
-  const contestId = resolveKey()
+  const active = state.review
+  const contestId = active?.contestId || (feedback.cacheOnly && state.data.reports[reportKey()]?.contestId) || resolveKey()
   const round = state.history.find((r) => historyKey(r) === contestId)
   const cacheKey = reportKey()
   const previous = state.data.reports[cacheKey]
-  const saved = previous?.analysisVersion >= 3 ? previous : null
+  const saved = platform === 'leetcode' && previous?.analysisVersion >= reviewVersion ? previous : null
   clearReview()
   if (platform === 'leetcode' && round) {
     state.review = {
@@ -185,7 +196,7 @@ async function runReview(force = false) {
       headline: round.event,
       requestedKey: key,
       manual,
-      analysisVersion: 3,
+      analysisVersion: reviewVersion,
     }
     rememberReport(cacheKey)
     refreshOutput()
@@ -216,6 +227,7 @@ async function runReview(force = false) {
       handle,
       contestId,
       forceRegenerate: force,
+      ...feedback,
     })
     if (version !== state.reviewId) return
     state.review = {
@@ -233,7 +245,8 @@ async function runReview(force = false) {
     if (version !== state.reviewId) return
     state.reviewError =
       error.status === 429 ? error.message + ' Cached reports are still available.' : error.message
-    if (saved) state.review = { ...saved, cached: true }
+    if (active) state.review = active
+    else if (saved) state.review = { ...saved, cached: true }
     else if (error.status === 404 && round) {
       state.reviewError = 'Detailed review unavailable. Showing the selected contest result.'
       state.review = {
@@ -271,27 +284,68 @@ function breakdown(rows) {
     })
     .join('')}</tbody></table></div></section>`
 }
-function planView(items) {
-  const done = state.data.plans[reportKey()] || []
-  const r = state.review
-  const problems = [
+function planProblems(r) {
+  return [
+    r.immediateUpsolve,
     ...(r.metrics?.problemBreakdown || []),
     ...(r.recommendedProblems || []),
     ...(r.stretchProblems || []),
-  ]
+  ].filter(Boolean)
+}
+function coachCard(r) {
+  if (!r.planRevision || !r.sevenDayMicroPlan?.length) return ''
+  const index = r.sevenDayMicroPlan.findIndex((_, i) => !r.completedDays.includes(i))
+  if (index < 0) return '<section class="panel"><h2>All seven days complete</h2></section>'
+  const tasks = r.dayTasks.filter((id, i) => id && !r.completedDays.includes(i))
+  const next = planProblems(r).find((p) => p.problemId === r.dayTasks[index])
+  return `<section class="panel stack" id="coach-card">
+    <div class="between wrap"><h2>Your next exercise</h2>${next ? link(next.url, next.name) : ''}</div>
+    <p>${esc(r.sevenDayMicroPlan[index])}</p>
+    ${next?.reason ? `<small>${esc(next.reason)}</small>` : ''}
+    ${r.progressNote ? `<p class="good">${esc(r.progressNote)}</p>` : ''}
+    <label>${esc(r.coachQuestion || 'What helped or got in the way?')}
+      <textarea id="reflection" autocomplete="off" rows="3" maxlength="400" placeholder="For example, my solution failed on disconnected graphs."></textarea>
+    </label>
+    ${tasks.length ? `<label>Exercise<select id="feedback-task"><option value="">Whole plan</option>${[...new Set(tasks)].map((id) => `<option value="${esc(id)}" ${id === next?.problemId ? 'selected' : ''}>${esc(id)}</option>`).join('')}</select></label>` : ''}
+    <small>Adapt sends your reply to Codly. Gemini or its fallback Groq receives anonymized facts and learning signals. Each fresh AI review uses 1 of 5 daily reviews.</small>
+    <div class="actions"><button class="primary" data-action="adapt">Adapt my exercise</button><button data-action="progress">Review progress</button></div>
+    <small>Review progress checks new submissions and saves checked days without sending your reply.</small>
+  </section>`
+}
+function updateExercise(adapt) {
+  const r = state.review
+  if (!r?.planRevision || state.reviewLoading) return
+  const feedback = { planRevision: r.planRevision, completedDays: r.pendingDays || r.completedDays }
+  if (adapt) {
+    const reflection = document.getElementById('reflection').value.trim()
+    if (!reflection) return toast('Describe what happened first.')
+    feedback.reflection = reflection
+    const task = document.getElementById('feedback-task')?.value
+    if (task && r.dayTasks.some((id, i) => id === task && !feedback.completedDays.includes(i)))
+      feedback.taskId = task
+  } else feedback.reviewProgress = true
+  return runReview(false, feedback)
+}
+function planView(items) {
+  const r = state.review
+  const done = r.planRevision ? r.pendingDays || r.completedDays : state.data.plans[reportKey()] || []
+  const problems = planProblems(r)
   const days = items.map((step, i) => {
     const words = new Set(step.split(/[^a-zA-Z0-9_]+/))
-    const problem = problems.find((p) => words.has(p.problemId))
+    const problem = problems.find((p) => r.dayTasks?.length ? r.dayTasks[i] === p.problemId : words.has(p.problemId))
     const practice = problem ? link(problem.url, problem.problemId) : ''
-    return `<div class="between wrap"><label><input type="checkbox" data-day="${i}" ${done.includes(i) ? 'checked' : ''}><span>${esc(step)}</span></label>${practice}</div>`
+    return `<div class="between wrap"><label><input type="checkbox" data-day="${i}" ${done.includes(i) ? 'checked' : ''} ${r.completedDays?.includes(i) ? 'disabled' : ''}><span>${esc(step)}</span></label>${practice}</div>`
   })
-  return `<section class="panel stack" id="plan"><div class="between"><h2>7-day practice plan</h2><small>${done.length} / ${items.length}</small></div>${progress(done.length, items.length)}<div class="plan list">${days.join('')}</div></section>`
+  return `<section class="panel stack" id="plan"><div class="between"><h2>7-day practice plan</h2><small>${done.length} / ${items.length}</small></div>${progress(done.length, items.length)}<div class="plan list">${days.join('')}</div>${r.planRevision && r.completedDays.length < items.length ? '<button data-action="progress">Review progress</button><small>Save checked days and check submissions. A fresh AI review uses one daily review.</small>' : ''}</section>`
 }
 document.addEventListener('change', (e) => {
   if (!e.target.matches('[data-day]')) return
   const done = [...document.querySelectorAll('[data-day]:checked')].map((el) => Number(el.dataset.day))
-  state.data.plans[reportKey()] = done
-  saveState()
+  if (state.review.planRevision) state.review.pendingDays = done
+  else {
+    state.data.plans[reportKey()] = done
+    saveState()
+  }
   const items = state.review.sevenDayMicroPlan
   document.getElementById('plan').outerHTML = planView(items)
   if (done.length === items.length) celebrate()
@@ -357,6 +411,7 @@ function reportView(r) {
       : ''
   return (
     summary +
+    coachCard(r) +
     (tasks.length ? breakdown(tasks) : '') +
     (r.immediateUpsolve
       ? `<section class="panel"><h2 class="good">Next upsolve</h2>${drill(r.immediateUpsolve)}</section>`

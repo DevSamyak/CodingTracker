@@ -100,6 +100,7 @@ body {
 button,
 a,
 input,
+textarea,
 select {
   font: inherit;
   color: inherit;
@@ -176,6 +177,7 @@ button.small,
   border-radius: 50px;
 }
 input,
+textarea,
 select {
   padding: 12px 14px;
   background: var(--nav);
@@ -183,6 +185,10 @@ select {
   border-radius: 12px;
   min-width: 0;
   max-width: 100%;
+}
+textarea {
+  resize: vertical;
+  line-height: 1.5;
 }
 input {
   flex: 1;

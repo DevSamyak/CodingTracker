@@ -208,6 +208,8 @@ document.addEventListener('click', (event) => {
     custom: toggleCustom,
     analyze: () => runReview(),
     regenerate: () => runReview(true),
+    adapt: () => updateExercise(true),
+    progress: () => updateExercise(false),
     retryHistory: loadHistory,
     latest: openLatest,
     move: moveHandle,
